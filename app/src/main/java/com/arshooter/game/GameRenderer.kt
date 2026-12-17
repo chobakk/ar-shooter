@@ -40,6 +40,9 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     @Volatile var calibrating = true
     @Volatile var skipRequested = false
     private var floorArea = 0f
+    private var lostSince = 0L
+    private var hasView = false
+    private var light = 1f
 
     private val proj = FloatArray(16); private val view = FloatArray(16); private val viewProj = FloatArray(16)
     private val base = FloatArray(16); private val m = FloatArray(16)
@@ -71,7 +74,13 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
         val camera = frame.camera
         var hint = ""
         var left = false; var right = false; var warnL = false; var warnR = false
-        if (camera.trackingState != TrackingState.TRACKING) {
+        // ARCore drops tracking for a few frames now and then (fast turns, dim spots). Keep showing the
+        // last view for up to a second instead of blinking the enemies, gun and hint on and off.
+        val tracking = camera.trackingState == TrackingState.TRACKING
+        if (tracking) lostSince = 0L else if (lostSince == 0L) lostSince = System.nanoTime()
+        val briefLoss = !tracking && hasView && System.nanoTime() - lostSince < TRACKING_GRACE_NS
+        var best: Plane? = null
+        if (!tracking && !briefLoss) {
             hint = when (camera.trackingFailureReason) {
                 TrackingFailureReason.INSUFFICIENT_LIGHT -> "Too dark here. Find more light."
                 TrackingFailureReason.EXCESSIVE_MOTION -> "Moving too fast. Slow down."
@@ -79,13 +88,14 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 else -> "Move your phone slowly to start tracking."
             }
         } else {
+          if (tracking) {
             val pose = camera.displayOrientedPose
             val cam = floatArrayOf(pose.tx(), pose.ty(), pose.tz())
             val z = pose.zAxis
             val fwd = floatArrayOf(-z[0], -z[1], -z[2])
 
             // Floor = the biggest upward-facing plane well below the phone.
-            var best: Plane? = null; var bestArea = 0f
+            var bestArea = 0f
             for (p in s.getAllTrackables(Plane::class.java)) {
                 if (p.trackingState != TrackingState.TRACKING || p.type != Plane.Type.HORIZONTAL_UPWARD_FACING || p.subsumedBy != null) continue
                 if (p.centerPose.ty() > cam[1] - 0.3f) continue
@@ -102,7 +112,9 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             camera.getProjectionMatrix(proj, 0, 0.05f, 100f)
             camera.getViewMatrix(view, 0)
             Matrix.multiplyMM(viewProj, 0, proj, 0, view, 0)
-            val light = (frame.lightEstimate.pixelIntensity * 2f).coerceIn(0.55f, 1.3f)
+            hasView = true
+            light = (frame.lightEstimate.pixelIntensity * 2f).coerceIn(0.55f, 1.3f)
+          }
             boxes.begin()
             if (calibrating) drawPlanes(s, best)
             val halfTan = 1f / proj[0]
@@ -137,7 +149,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 left = left, right = right, warnLeft = warnL, warnRight = warnR, hint = if (calibrating) "" else hint, down = game.downTimer >= 0f,
                 calibrating = calibrating,
                 calibStep = when {
-                    camera.trackingState != TrackingState.TRACKING -> "Step 1 of 3\nHold the phone up and move it slowly so it can see the room.\n$hint"
+                    !tracking && !briefLoss -> "Step 1 of 3\nHold the phone up and move it slowly so it can see the room.\n$hint"
                     floorArea == 0f -> "Step 1 of 3\nPoint the phone at the floor, about two steps in front of you."
                     floorArea < FLOOR_TARGET_AREA -> "Step 2 of 3\nSlowly sweep the phone left and right over the floor until the blue area is big."
                     else -> "Step 3 of 3\nFloor found! Tap START when you're ready."
@@ -231,6 +243,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     }
 
     companion object {
+        const val TRACKING_GRACE_NS = 1_000_000_000L
         const val FLOOR_TARGET_AREA = 1.5f   // square metres of floor seen before START unlocks
         // Gun parts in camera space: centre x,y,z, size x,y,z, grey level. Original blocky shapes, not real-world models.
         private val GUNS = mapOf(
