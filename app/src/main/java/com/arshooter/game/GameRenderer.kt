@@ -35,6 +35,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     private var textureSession: Session? = null
     private var lastTs = 0L
     private var lastHud = 0L
+    private var trackedFor = 0f
 
     private val proj = FloatArray(16); private val view = FloatArray(16); private val viewProj = FloatArray(16)
     private val base = FloatArray(16); private val m = FloatArray(16)
@@ -83,12 +84,15 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             var best: Plane? = null; var bestArea = 0f
             for (p in s.getAllTrackables(Plane::class.java)) {
                 if (p.trackingState != TrackingState.TRACKING || p.type != Plane.Type.HORIZONTAL_UPWARD_FACING || p.subsumedBy != null) continue
-                if (p.centerPose.ty() > cam[1] - 0.6f) continue
+                if (p.centerPose.ty() > cam[1] - 0.3f) continue
                 val area = p.extentX * p.extentZ
                 if (area > bestArea) { bestArea = area; best = p }
             }
-            best?.let { game.floorY = it.centerPose.ty() }
-            if (game.floorY.isNaN()) hint = "Point at the floor and move the phone slowly to find it."
+            trackedFor += dt
+            if (best != null) game.floorY = best.centerPose.ty()
+            // Don't make players wait for a perfect scan: guess the floor from phone height, refine when a plane shows up.
+            else if (game.floorY.isNaN() && trackedFor > FLOOR_GUESS_AFTER) game.floorY = cam[1] - 1.35f
+            if (game.floorY.isNaN()) hint = "Scanning the floor... point the phone down (${(FLOOR_GUESS_AFTER - trackedFor + 1).toInt()})"
 
             game.update(dt, cam, fwd, triggerDown, pressCount)
 
@@ -108,6 +112,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                     if (eye[0] < 0) { left = true; if (e.telegraph >= 0) warnL = true } else { right = true; if (e.telegraph >= 0) warnR = true }
                 }
             }
+            if (game.downTimer < 0f) drawGun(light)
         }
 
         while (game.events.isNotEmpty()) {
@@ -127,6 +132,28 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 hitMarker = game.hitMarker > 0f, head = game.headMarker, hurt = game.hurtFlash,
                 left = left, right = right, warnLeft = warnL, warnRight = warnR, hint = hint, down = game.downTimer >= 0f,
             ))
+        }
+    }
+
+    /** First-person weapon, drawn in camera space on top of everything. */
+    private fun drawGun(light: Float) {
+        GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+        Matrix.setIdentityM(base, 0)
+        val w = game.weapon
+        val reload = if (game.reloadLeft > 0f) kotlin.math.sin(Math.PI * game.reloadLeft / w.reloadSec).toFloat() else 0f
+        Matrix.translateM(base, 0, 0.12f, -0.11f - game.swapLeft * 0.4f - reload * 0.05f, -0.26f + game.recoil * 0.025f)
+        Matrix.rotateM(base, 0, 6f, 0f, 1f, 0f)                         // angle the barrel toward the crosshair
+        Matrix.rotateM(base, 0, game.recoil * 4f + reload * 35f, 1f, 0f, 0f)
+        for (p in GUNS.getValue(w)) {
+            System.arraycopy(base, 0, m, 0, 16)
+            Matrix.translateM(m, 0, p[0], p[1], p[2]); Matrix.scaleM(m, 0, p[3], p[4], p[5])
+            boxes.draw(m, proj, p[6], p[6], p[6] * 1.05f, 1f, light)
+        }
+        if (game.recoil > 0.6f) {                                            // muzzle flash
+            val tip = GUNS.getValue(w).minOf { it[2] - it[5] / 2 }
+            System.arraycopy(base, 0, m, 0, 16)
+            Matrix.translateM(m, 0, 0f, 0.01f, tip - 0.02f); Matrix.scaleM(m, 0, 0.05f, 0.05f, 0.04f)
+            boxes.draw(m, proj, 1f, 0.85f, 0.3f, 0.9f, 1.6f)
         }
     }
 
@@ -176,5 +203,29 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             Matrix.scaleM(m, 0, 0.6f * frac, 0.06f, 0.02f)
             boxes.draw(m, viewProj, 1f - frac, frac, 0.1f, 1f, 1.2f)
         }
+    }
+
+    companion object {
+        const val FLOOR_GUESS_AFTER = 2.5f
+        // Gun parts in camera space: centre x,y,z, size x,y,z, grey level. Original blocky shapes, not real-world models.
+        private val GUNS = mapOf(
+            WeaponType.RIFLE to listOf(
+                floatArrayOf(0f, 0f, 0f, 0.04f, 0.05f, 0.22f, 0.22f),        // receiver
+                floatArrayOf(0f, 0.01f, -0.17f, 0.016f, 0.016f, 0.14f, 0.12f), // barrel
+                floatArrayOf(0f, -0.05f, -0.03f, 0.026f, 0.07f, 0.035f, 0.15f), // magazine
+                floatArrayOf(0f, -0.01f, 0.14f, 0.035f, 0.05f, 0.08f, 0.3f),   // stock
+                floatArrayOf(0f, 0.035f, 0f, 0.016f, 0.016f, 0.05f, 0.1f),     // sight
+            ),
+            WeaponType.SIDEARM to listOf(
+                floatArrayOf(0f, 0f, 0f, 0.03f, 0.035f, 0.13f, 0.2f),         // slide
+                floatArrayOf(0f, -0.05f, 0.04f, 0.028f, 0.07f, 0.035f, 0.12f), // grip
+            ),
+            WeaponType.SHOTGUN to listOf(
+                floatArrayOf(0f, 0f, 0f, 0.045f, 0.05f, 0.18f, 0.25f),        // receiver
+                floatArrayOf(0f, 0.012f, -0.18f, 0.022f, 0.022f, 0.2f, 0.1f),  // barrel
+                floatArrayOf(0f, -0.018f, -0.15f, 0.035f, 0.03f, 0.1f, 0.4f),  // pump
+                floatArrayOf(0f, -0.015f, 0.14f, 0.035f, 0.055f, 0.1f, 0.35f), // stock
+            ),
+        )
     }
 }

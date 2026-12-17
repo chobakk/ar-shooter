@@ -125,6 +125,7 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
 
     // ---- feedback for the HUD / sound (consumed by the renderer each frame)
     var hitMarker = 0f; var headMarker = false
+    var recoil = 0f                      // 1 right after a shot, decays to 0 (drives the on-screen gun kick)
     var hurtFlash = 0f
     var message = ""; var messageTime = 0f
     val events = ArrayDeque<String>()   // "shot","shotgun","hit","head","kill","warn","hurt","reload","levelup","empty"
@@ -149,7 +150,7 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
      * triggerDown/pressCount come from the fire button.
      */
     fun update(dt: Float, cam: FloatArray, fwd: FloatArray, triggerDown: Boolean, pressCount: Int) {
-        hitMarker = max(0f, hitMarker - dt); hurtFlash = max(0f, hurtFlash - dt)
+        hitMarker = max(0f, hitMarker - dt); recoil = max(0f, recoil - dt * 8f); hurtFlash = max(0f, hurtFlash - dt)
         messageTime = max(0f, messageTime - dt)
         if (floorY.isNaN()) return
 
@@ -181,6 +182,7 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
     private fun fire(cam: FloatArray, fwd: FloatArray) {
         ammo[weapon] = ammo.getValue(weapon) - 1
         cooldown = 1f / weapon.shotsPerSec
+        recoil = 1f
         events.add(if (weapon == WeaponType.SHOTGUN) "shotgun" else "shot")
         // Basis around the forward vector for spread.
         val up = if (abs(fwd[1]) > 0.95f) floatArrayOf(1f, 0f, 0f) else floatArrayOf(0f, 1f, 0f)
