@@ -79,6 +79,7 @@ class MenuActivity : Activity() {
         root.addView(button("World map: walk to enemy zones") { startActivity(Intent(this, MapActivity::class.java)) })
         root.addView(button("Wave survival") { startFight(Mode.WAVES) })
         root.addView(button("Zombie infection") { startFight(Mode.ZOMBIES) })
+        root.addView(button("Multiplayer: play with phones nearby") { startActivity(Intent(this, LobbyActivity::class.java)) })
         val pts = profile.pointsLeft()
         root.addView(button("Skills" + if (pts > 0) "  ($pts point${if (pts > 1) "s" else ""} to spend)" else "") { skills() })
 

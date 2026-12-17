@@ -70,8 +70,13 @@ class MainActivity : Activity() {
         zoneId = intent.getStringExtra("zone")
         game = Game(profile, mode = mode, eliteZone = intent.getBooleanExtra("elite", false), perks = profile.perks())
         hpBar.max = game.maxHp.toInt()
+
         sfx = Sfx(this)
         renderer = GameRenderer(this, game, sfx)
+        if (Net.role != Net.Role.NONE) {
+            game.isClient = Net.role == Net.Role.CLIENT; game.pvp = Net.pvp
+            renderer.mp = MpLink(game, android.os.Build.MODEL.replace(' ', '_'))
+        }
 
         glView = findViewById(R.id.glView)
         glView.preserveEGLContextOnPause = true

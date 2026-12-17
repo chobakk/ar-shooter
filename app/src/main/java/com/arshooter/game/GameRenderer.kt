@@ -41,6 +41,8 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     /** True while the guided floor calibration is showing; the game is paused meanwhile. */
     @Volatile var calibrating = true
     @Volatile var skipRequested = false
+    /** Set when this fight is part of a multiplayer game. */
+    var mp: MpLink? = null
     private var floorArea = 0f
     private var lostSince = 0L
     private var hasView = false
@@ -110,7 +112,12 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             // Skip = guess the floor from typical phone height; a real plane still replaces it later.
             if (skipRequested) { skipRequested = false; if (game.floorY.isNaN()) game.floorY = cam[1] - 1.35f; calibrating = false }
 
-            if (!calibrating) game.update(dt, cam, fwd, triggerDown, pressCount)
+            if (!calibrating) {
+                // Multiplayer: the pose where START was tapped lines this phone up with the others.
+                mp?.let { if (it.align == null) it.align = Align.from(cam, fwd) }
+                game.update(dt, cam, fwd, triggerDown, pressCount)
+                mp?.step(dt, cam)
+            }
             cam.copyInto(lastCam); fwd.copyInto(lastFwd)
 
             camera.getProjectionMatrix(proj, 0, 0.05f, 100f)
@@ -133,6 +140,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 }
             }
             drawStreakProps(light)
+            drawPlayers(light)
             if (game.downTimer < 0f && !calibrating) drawGun(light)
         }
 
@@ -154,6 +162,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 left = left, right = right, warnLeft = warnL, warnRight = warnR, hint = if (calibrating) "" else hint, down = game.downTimer >= 0f,
                 calibrating = calibrating,
                 calibStep = when {
+                    mp != null && floorArea >= FLOOR_TARGET_AREA -> "Step 3 of 3\nFloor found! Stand at the same spot as the other players, face the same way, then tap START."
                     !tracking && !briefLoss -> "Step 1 of 3\nHold the phone up and move it slowly so it can see the room.\n$hint"
                     floorArea == 0f -> "Step 1 of 3\nPoint the phone at the floor, about two steps in front of you."
                     floorArea < FLOOR_TARGET_AREA -> "Step 2 of 3\nSlowly sweep the phone left and right over the floor until the blue area is big."
@@ -180,6 +189,19 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             out[i * 2] = dx * -fz + dz * fx; out[i * 2 + 1] = dx * fx + dz * fz
         }
         return out
+    }
+
+    /** Other players in a multiplayer game, as simple blue figures. */
+    private fun drawPlayers(light: Float) {
+        if (game.floorY.isNaN()) return
+        for (r in game.remotes.values) {
+            val h = (r.y - game.floorY).coerceIn(0.8f, 2.2f)
+            val (cr, cg, cb) = if (r.alive) Triple(0.2f, 0.55f, 1f) else Triple(0.4f, 0.4f, 0.4f)
+            Matrix.setIdentityM(m, 0); Matrix.translateM(m, 0, r.x, game.floorY + (h - 0.2f) / 2, r.z); Matrix.scaleM(m, 0, 0.4f, h - 0.2f, 0.3f)
+            boxes.draw(m, viewProj, cr, cg, cb, 1f, light)
+            Matrix.setIdentityM(m, 0); Matrix.translateM(m, 0, r.x, game.floorY + h, r.z); Matrix.scaleM(m, 0, 0.22f, 0.22f, 0.22f)
+            boxes.draw(m, viewProj, cr * 1.2f, cg * 1.2f, cb, 1f, light)
+        }
     }
 
     /** Sentry turret where it was called in, and an attack drone circling overhead. */
