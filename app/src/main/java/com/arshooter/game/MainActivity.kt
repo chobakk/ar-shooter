@@ -33,7 +33,9 @@ class MainActivity : Activity() {
     private var session: Session? = null
     private var installRequested = false
     private var torchOn = false
-    private val prefs by lazy { getSharedPreferences("save", Context.MODE_PRIVATE) }
+    private lateinit var profile: Profile
+    private var zoneId: String? = null
+    private var resultShown = false
 
     private lateinit var hpText: TextView; private lateinit var hpBar: ProgressBar
     private lateinit var levelText: TextView; private lateinit var xpBar: ProgressBar
@@ -43,6 +45,8 @@ class MainActivity : Activity() {
     private lateinit var hurtOverlay: View; private lateinit var crosshair: CrosshairView
     private lateinit var calibPanel: View; private lateinit var calibText: TextView; private lateinit var calibBar: ProgressBar
     private lateinit var startBtn: View; private lateinit var calibBtn: View; private lateinit var controls: View
+    private lateinit var streakBtn: TextView; private lateinit var infectionText: TextView; private lateinit var radar: MiniRadarView
+    private lateinit var resultPanel: View; private lateinit var resultText: TextView
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,10 +62,14 @@ class MainActivity : Activity() {
         calibPanel = findViewById(R.id.calibPanel); calibText = findViewById(R.id.calibText); calibBar = findViewById(R.id.calibBar)
         startBtn = findViewById(R.id.startBtn); calibBtn = findViewById(R.id.calibBtn); controls = findViewById(R.id.controls)
 
-        game = Game(object : SaveStore {
-            override fun load() = prefs.getInt("level", 1) to prefs.getInt("xp", 0)
-            override fun save(level: Int, xp: Int) { prefs.edit().putInt("level", level).putInt("xp", xp).apply() }
-        })
+        streakBtn = findViewById(R.id.streakBtn); infectionText = findViewById(R.id.infectionText); radar = findViewById(R.id.miniRadar)
+        resultPanel = findViewById(R.id.resultPanel); resultText = findViewById(R.id.resultText)
+
+        profile = Profile(this)
+        val mode = Mode.valueOf(intent.getStringExtra("mode") ?: Mode.WAVES.name)
+        zoneId = intent.getStringExtra("zone")
+        game = Game(profile, mode = mode, eliteZone = intent.getBooleanExtra("elite", false), perks = profile.perks())
+        hpBar.max = game.maxHp.toInt()
         sfx = Sfx(this)
         renderer = GameRenderer(this, game, sfx)
 
@@ -90,21 +98,9 @@ class MainActivity : Activity() {
         startBtn.setOnClickListener { renderer.calibrating = false }
         findViewById<View>(R.id.skipBtn).setOnClickListener { renderer.skipRequested = true }
         calibBtn.setOnClickListener { renderer.triggerDown = false; renderer.calibrating = true }
-
-        Updater.check(this)
-        if (!prefs.getBoolean("aware_ok", false)) {
-            AlertDialog.Builder(this)
-                .setTitle("Stay aware of your surroundings")
-                .setMessage("You will move around while looking at your phone. Watch out for people, traffic, stairs and obstacles, and play only where it is safe.")
-                .setCancelable(false)
-                .setPositiveButton("I understand") { _, _ -> prefs.edit().putBoolean("aware_ok", true).apply() }
-                .show()
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        if (intent.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
+        streakBtn.setOnClickListener { glView.queueEvent { game.callStreak() } }
+        findViewById<View>(R.id.exitBtn).setOnClickListener { finish() }
+        findViewById<View>(R.id.resultBack).setOnClickListener { finish() }
     }
 
     override fun onResume() {
@@ -152,6 +148,14 @@ class MainActivity : Activity() {
         glView.onPause()
         session?.pause()
         game.save()
+        flushStats()
+    }
+
+    /** Moves this fight's counts into today's mission progress (render thread is paused here). */
+    private fun flushStats() {
+        profile.addStat(Stat.KILLS, game.kills); profile.addStat(Stat.HEADSHOTS, game.headshots)
+        profile.addStat(Stat.ELITES, game.eliteKills); profile.addStat(Stat.WAVES, game.wavesCleared)
+        game.kills = 0; game.headshots = 0; game.eliteKills = 0; game.wavesCleared = 0
     }
 
     override fun onDestroy() {
@@ -201,11 +205,42 @@ class MainActivity : Activity() {
         rightArrow.setTextColor(if (h.warnRight) Color.RED else Color.WHITE)
         hurtOverlay.alpha = (h.hurt * 1.2f).coerceAtMost(0.45f) + if (h.down) 0.4f else 0f
         crosshair.setState(h.hitMarker, h.head)
+        streakBtn.visibility = if (h.streak.isNotEmpty() && !h.calibrating) View.VISIBLE else View.GONE
+        streakBtn.text = h.streak
+        infectionText.visibility = if (h.infection >= 0) View.VISIBLE else View.GONE
+        infectionText.text = "INFECTION ${h.infection}%"
+        radar.update(h.radar, h.radarRange)
+        if (h.finished && !resultShown) {
+            resultShown = true
+            if (game.mode == Mode.ZONE && h.result.startsWith("Zone cleared")) { zoneId?.let { profile.clearZone(it) }; profile.addStat(Stat.ZONES, 1) }
+            resultText.text = h.result + "\n\nLevel ${h.level}"
+            resultPanel.visibility = View.VISIBLE
+        }
         calibPanel.visibility = if (h.calibrating) View.VISIBLE else View.GONE
         calibText.text = h.calibStep; calibBar.progress = h.calibProgress
         startBtn.visibility = if (h.floorReady) View.VISIBLE else View.GONE
         val playing = if (h.calibrating) View.INVISIBLE else View.VISIBLE
         calibBtn.visibility = playing; controls.visibility = playing; crosshair.visibility = playing; weaponText.visibility = playing
+    }
+}
+
+/** Small top-down radar: enemies as red dots around you, forward is up. */
+class MiniRadarView(ctx: Context, attrs: AttributeSet?) : View(ctx, attrs) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var dots = FloatArray(0); private var range = 8f
+    fun update(d: FloatArray, r: Float) { if (!d.contentEquals(dots) || r != range) { dots = d; range = r; invalidate() } }
+    override fun onDraw(c: Canvas) {
+        val cx = width / 2f; val cy = height / 2f; val rad = minOf(cx, cy) - 2f
+        paint.style = Paint.Style.FILL; paint.color = Color.argb(110, 0, 0, 0); c.drawCircle(cx, cy, rad, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f; paint.color = Color.argb(160, 255, 255, 255); c.drawCircle(cx, cy, rad, paint)
+        paint.style = Paint.Style.FILL; paint.color = Color.rgb(80, 200, 255); c.drawCircle(cx, cy, 5f, paint)
+        paint.color = Color.rgb(255, 60, 50)
+        var i = 0
+        while (i + 1 < dots.size) {
+            val x = dots[i] / range; val y = dots[i + 1] / range
+            if (x * x + y * y <= 1f) c.drawCircle(cx + x * rad, cy - y * rad, 6f, paint)
+            i += 2
+        }
     }
 }
 

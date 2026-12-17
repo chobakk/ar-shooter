@@ -21,6 +21,8 @@ data class Hud(
     val left: Boolean, val right: Boolean, val warnLeft: Boolean, val warnRight: Boolean,
     val hint: String, val down: Boolean,
     val calibrating: Boolean, val calibStep: String, val calibProgress: Int, val floorReady: Boolean,
+    val streak: String, val infection: Int, val radar: FloatArray, val radarRange: Float,
+    val finished: Boolean, val result: String,
 )
 
 class GameRenderer(private val activity: MainActivity, private val game: Game, private val sfx: Sfx) : GLSurfaceView.Renderer {
@@ -43,6 +45,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     private var lostSince = 0L
     private var hasView = false
     private var light = 1f
+    private val lastCam = FloatArray(3); private val lastFwd = floatArrayOf(0f, 0f, -1f)
 
     private val proj = FloatArray(16); private val view = FloatArray(16); private val viewProj = FloatArray(16)
     private val base = FloatArray(16); private val m = FloatArray(16)
@@ -108,6 +111,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             if (skipRequested) { skipRequested = false; if (game.floorY.isNaN()) game.floorY = cam[1] - 1.35f; calibrating = false }
 
             if (!calibrating) game.update(dt, cam, fwd, triggerDown, pressCount)
+            cam.copyInto(lastCam); fwd.copyInto(lastFwd)
 
             camera.getProjectionMatrix(proj, 0, 0.05f, 100f)
             camera.getViewMatrix(view, 0)
@@ -128,6 +132,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                     if (eye[0] < 0) { left = true; if (e.telegraph >= 0) warnL = true } else { right = true; if (e.telegraph >= 0) warnR = true }
                 }
             }
+            drawStreakProps(light)
             if (game.downTimer < 0f && !calibrating) drawGun(light)
         }
 
@@ -155,8 +160,43 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                     else -> "Step 3 of 3\nFloor found! Tap START when you're ready."
                 },
                 calibProgress = (floorArea / FLOOR_TARGET_AREA * 100).toInt().coerceAtMost(100),
+                streak = game.earned.maxByOrNull { it.kills }?.let { "CALL ${it.label.uppercase()}" } ?: "",
+                infection = if (game.mode == Mode.ZOMBIES) game.infection.toInt() else -1,
+                radar = radarDots(), radarRange = if (game.radarLeft > 0f) 30f else game.perks.radarRange,
+                finished = game.finished, result = game.result,
                 floorReady = floorArea >= FLOOR_TARGET_AREA,
             ))
+        }
+    }
+
+    /** Enemy positions relative to the phone's heading: x = right, y = ahead, in metres. */
+    private fun radarDots(): FloatArray {
+        val l = kotlin.math.sqrt(lastFwd[0] * lastFwd[0] + lastFwd[2] * lastFwd[2]).coerceAtLeast(1e-3f)
+        val fx = lastFwd[0] / l; val fz = lastFwd[2] / l
+        val alive = game.enemies.filter { it.alive }
+        val out = FloatArray(alive.size * 2)
+        alive.forEachIndexed { i, e ->
+            val dx = e.x - lastCam[0]; val dz = e.z - lastCam[2]
+            out[i * 2] = dx * -fz + dz * fx; out[i * 2 + 1] = dx * fx + dz * fz
+        }
+        return out
+    }
+
+    /** Sentry turret where it was called in, and an attack drone circling overhead. */
+    private fun drawStreakProps(light: Float) {
+        if (game.floorY.isNaN()) return
+        if (game.sentryLeft > 0f) {
+            Matrix.setIdentityM(m, 0); Matrix.translateM(m, 0, game.sentryX, game.floorY + 0.35f, game.sentryZ); Matrix.scaleM(m, 0, 0.3f, 0.7f, 0.3f)
+            boxes.draw(m, viewProj, 0.3f, 0.35f, 0.3f, 1f, light)
+            Matrix.setIdentityM(m, 0); Matrix.translateM(m, 0, game.sentryX, game.floorY + 0.8f, game.sentryZ); Matrix.scaleM(m, 0, 0.12f, 0.12f, 0.5f)
+            boxes.draw(m, viewProj, 0.1f, 0.1f, 0.1f, 1f, light)
+        }
+        if (game.droneLeft > 0f) {
+            val t = System.nanoTime() / 1e9f
+            Matrix.setIdentityM(m, 0)
+            Matrix.translateM(m, 0, lastCam[0] + kotlin.math.cos(t) * 1.5f, game.floorY + 2.4f, lastCam[2] + kotlin.math.sin(t) * 1.5f)
+            Matrix.scaleM(m, 0, 0.5f, 0.08f, 0.5f)
+            boxes.draw(m, viewProj, 0.2f, 0.2f, 0.25f, 1f, light)
         }
     }
 
@@ -207,6 +247,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             EnemyType.GRUNT -> Triple(0.35f, 0.42f, 0.5f)
             EnemyType.RUSHER -> Triple(0.85f, 0.45f, 0.15f)
             EnemyType.HEAVY -> Triple(0.42f, 0.2f, 0.6f)
+            EnemyType.ZOMBIE -> Triple(0.35f, 0.55f, 0.3f)
         }
         val blink = e.telegraph >= 0f && (e.telegraph * 10).toInt() % 2 == 0
         for (p in e.parts) {

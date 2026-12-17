@@ -1,0 +1,245 @@
+package com.arshooter.game
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Bundle
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
+
+// Small view helpers shared by the menu screens.
+fun Context.dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+fun Context.label(text: String, size: Float = 16f, bold: Boolean = false) = TextView(this).apply {
+    this.text = text; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+    if (bold) typeface = Typeface.DEFAULT_BOLD
+}
+fun Context.button(text: String, onClick: () -> Unit) = label(text, 16f, true).apply {
+    gravity = Gravity.CENTER; minHeight = dp(52); setBackgroundResource(R.drawable.pill_btn)
+    setPadding(dp(18), dp(10), dp(18), dp(10)); setOnClickListener { onClick() }
+    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+}
+fun Context.column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(24), dp(20), dp(24)) }
+
+fun Activity.startFight(mode: Mode, zone: Zone? = null) =
+    startActivity(Intent(this, MainActivity::class.java).putExtra("mode", mode.name)
+        .putExtra("zone", zone?.id).putExtra("elite", zone?.kind == ZoneKind.ELITE))
+
+/** Home screen: modes, map, skills and today's missions. */
+class MenuActivity : Activity() {
+    private lateinit var profile: Profile
+    private lateinit var root: LinearLayout
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        profile = Profile(this)
+        root = column()
+        setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(20, 23, 15)); addView(root) })
+        Updater.check(this)
+        if (!profile.awareOk) {
+            AlertDialog.Builder(this)
+                .setTitle("Stay aware of your surroundings")
+                .setMessage("You will move around while looking at your phone. Watch out for people, traffic, stairs and obstacles, and play only where it is safe.")
+                .setCancelable(false)
+                .setPositiveButton("I understand") { _, _ -> profile.awareOk = true }
+                .show()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
+    }
+
+    override fun onResume() { super.onResume(); build() }
+
+    private fun build() {
+        root.removeAllViews()
+        val (level, xp) = profile.load()
+        root.addView(label("AR Shooter", 34f, true))
+        root.addView(label("Level $level" + if (level < Progression.MAX_LEVEL) "  ·  $xp / ${Progression.xpToNext(level)} XP" else "  ·  max level", 16f))
+        root.addView(button("World map: walk to enemy zones") { startActivity(Intent(this, MapActivity::class.java)) })
+        root.addView(button("Wave survival") { startFight(Mode.WAVES) })
+        root.addView(button("Zombie infection") { startFight(Mode.ZOMBIES) })
+        val pts = profile.pointsLeft()
+        root.addView(button("Skills" + if (pts > 0) "  ($pts point${if (pts > 1) "s" else ""} to spend)" else "") { skills() })
+
+        root.addView(label("Today's missions", 22f, true).apply { setPadding(0, dp(28), 0, dp(4)) })
+        Daily.missions(profile.today()).forEachIndexed { i, m ->
+            val have = min(profile.stat(m.stat), m.target)
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+            row.addView(label("${m.text}\n$have / ${m.target}  ·  +${m.xp} XP", 15f), LinearLayout.LayoutParams(0, -2, 1f))
+            when {
+                profile.claimed(i) -> row.addView(label("Done ✓", 15f, true))
+                have >= m.target -> row.addView(button("Claim") { if (profile.claim(i, m)) build() }.apply { layoutParams = LinearLayout.LayoutParams(-2, -2) })
+            }
+            root.addView(row)
+        }
+        root.addView(label("New missions every day. They count in every mode.", 13f).apply { alpha = 0.7f })
+    }
+
+    private fun skills() {
+        val col = column()
+        val dlg = AlertDialog.Builder(this).setTitle("Skills").setView(ScrollView(this).apply { addView(col) })
+            .setPositiveButton("Done", null).create()
+        fun fill() {
+            col.removeAllViews()
+            col.addView(label("Points to spend: ${profile.pointsLeft()}  (1 per level)", 15f, true).apply { setTextColor(Color.BLACK) })
+            Skill.values().groupBy { it.tree }.forEach { (tree, list) ->
+                col.addView(label(tree, 18f, true).apply { setTextColor(Color.BLACK); setPadding(0, dp(14), 0, 0) })
+                list.forEach { s ->
+                    val r = profile.rank(s)
+                    col.addView(label("${s.label}  ${"●".repeat(r)}${"○".repeat(Skill.MAX_RANK - r)}\n${s.desc}", 14f).apply {
+                        setTextColor(Color.BLACK); setPadding(0, dp(8), 0, dp(8))
+                        setOnClickListener { if (profile.upgrade(s)) fill() else Toast.makeText(context, "No points left or skill maxed", Toast.LENGTH_SHORT).show() }
+                    })
+                }
+            }
+            col.addView(label("Tap a skill to add a point.", 13f).apply { setTextColor(Color.DKGRAY) })
+        }
+        fill()
+        dlg.setOnDismissListener { build() }
+        dlg.show()
+    }
+}
+
+/** GPS world map: radar-style, works with no internet. */
+class MapActivity : Activity(), LocationListener {
+    private lateinit var profile: Profile
+    private lateinit var radar: RadarMapView
+    private lateinit var info: TextView
+    private lateinit var action: TextView
+    private var here: Location? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        profile = Profile(this)
+        val col = column().apply { setBackgroundColor(Color.rgb(20, 23, 15)) }
+        radar = RadarMapView(this)
+        info = label("Waiting for GPS... it works best outdoors.", 15f)
+        action = button("") {}.apply { visibility = View.GONE }
+        col.addView(label("World map", 26f, true))
+        col.addView(radar, LinearLayout.LayoutParams(-1, 0, 1f))
+        col.addView(info); col.addView(action)
+        col.addView(button("Back") { finish() })
+        setContentView(col)
+    }
+
+    @SuppressLint("MissingPermission")
+    override fun onResume() {
+        super.onResume()
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 2); return
+        }
+        val lm = getSystemService(LocationManager::class.java)
+        for (prov in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+            if (lm.isProviderEnabled(prov)) lm.requestLocationUpdates(prov, 2000L, 1f, this)
+            lm.getLastKnownLocation(prov)?.let { if (here == null) onLocationChanged(it) }
+        }
+        refresh()
+    }
+
+    override fun onPause() { super.onPause(); getSystemService(LocationManager::class.java).removeUpdates(this) }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) onResume()
+        else info.text = "The map needs your location. Allow it in Settings > Apps > AR Shooter > Permissions."
+    }
+
+    override fun onLocationChanged(loc: Location) {
+        // Prefer GPS; ignore a coarser fix that arrives right after a good one.
+        val h = here
+        if (h != null && loc.provider != LocationManager.GPS_PROVIDER && h.provider == LocationManager.GPS_PROVIDER &&
+            loc.time - h.time < 10_000) return
+        here = loc; refresh()
+    }
+
+    @Deprecated("Deprecated in Java") override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
+    override fun onProviderEnabled(p: String) {}
+    override fun onProviderDisabled(p: String) {}
+
+    private fun refresh() {
+        val loc = here ?: return
+        val zones = WorldGen.zonesNear(loc.latitude, loc.longitude).filter { profile.zoneOpen(it) }
+        radar.update(loc.latitude, loc.longitude, zones)
+        val inside = zones.firstOrNull { WorldGen.distanceM(loc.latitude, loc.longitude, it.lat, it.lon) <= it.radiusM }
+        val nearest = zones.firstOrNull()
+        val acc = "GPS accuracy about ${loc.accuracy.toInt()} m."
+        when {
+            inside != null && inside.kind == ZoneKind.LOOT -> {
+                info.text = "You're at a loot crate! $acc"
+                action.text = "Open crate (+60 XP)"; action.visibility = View.VISIBLE
+                action.setOnClickListener {
+                    profile.addXp(60); profile.addStat(Stat.CRATES, 1); profile.clearZone(inside.id)
+                    Toast.makeText(this, "+60 XP", Toast.LENGTH_SHORT).show(); refresh()
+                }
+            }
+            inside != null -> {
+                info.text = "You're in an ${inside.kind.label.lowercase()}. Find a safe open spot and fight! $acc"
+                action.text = "Fight here"; action.visibility = View.VISIBLE
+                action.setOnClickListener { startFight(Mode.ZONE, inside) }
+            }
+            nearest != null -> {
+                val d = WorldGen.distanceM(loc.latitude, loc.longitude, nearest.lat, nearest.lon).toInt()
+                val dir = compass(WorldGen.bearingDeg(loc.latitude, loc.longitude, nearest.lat, nearest.lon))
+                info.text = "Nearest: ${nearest.kind.label}, $d m to the $dir. Walk there to play it. $acc"
+                action.visibility = View.GONE
+            }
+            else -> { info.text = "Nothing open nearby right now. Cleared zones come back after 30 minutes. $acc"; action.visibility = View.GONE }
+        }
+    }
+
+    private fun compass(b: Double) = listOf("north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west")[(((b + 22.5) % 360) / 45).toInt()]
+}
+
+/** North-up radar map: you in the middle, rings at 100, 250 and 500 m. */
+class RadarMapView(ctx: Context) : View(ctx) {
+    private var lat = 0.0; private var lon = 0.0
+    private var zones: List<Zone> = emptyList()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    fun update(lat: Double, lon: Double, zones: List<Zone>) { this.lat = lat; this.lon = lon; this.zones = zones; invalidate() }
+
+    override fun onDraw(c: Canvas) {
+        val cx = width / 2f; val cy = height / 2f; val r = min(cx, cy) * 0.92f
+        val scale = r / 500f
+        paint.style = Paint.Style.FILL; paint.color = Color.rgb(29, 33, 23); c.drawCircle(cx, cy, r, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f; paint.color = Color.rgb(70, 80, 58)
+        paint.textSize = 28f
+        for (m in listOf(100, 250, 500)) { c.drawCircle(cx, cy, m * scale, paint) }
+        paint.style = Paint.Style.FILL; paint.color = Color.rgb(140, 150, 120)
+        for (m in listOf(100, 250, 500)) c.drawText("$m m", cx + 6, cy - m * scale + 30, paint)
+        c.drawText("N", cx - 9, cy - r + 34, paint)
+        for (z in zones) {
+            val d = WorldGen.distanceM(lat, lon, z.lat, z.lon).toFloat()
+            if (d > 500f) continue
+            val b = Math.toRadians(WorldGen.bearingDeg(lat, lon, z.lat, z.lon))
+            val x = cx + (sin(b) * d * scale).toFloat(); val y = cy - (cos(b) * d * scale).toFloat()
+            paint.color = when (z.kind) { ZoneKind.ENEMY -> Color.rgb(255, 122, 26); ZoneKind.ELITE -> Color.rgb(200, 80, 255); ZoneKind.LOOT -> Color.rgb(255, 214, 64) }
+            paint.alpha = 60; c.drawCircle(x, y, (z.radiusM * scale).toFloat().coerceAtLeast(10f), paint)
+            paint.alpha = 255; c.drawCircle(x, y, 9f, paint)
+        }
+        paint.color = Color.rgb(80, 200, 255); c.drawCircle(cx, cy, 12f, paint)
+        paint.color = Color.WHITE; paint.textSize = 26f
+        c.drawText("orange: enemy zone   purple: elite   yellow: loot", 16f, height - 12f, paint)
+    }
+}

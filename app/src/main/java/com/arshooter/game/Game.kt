@@ -28,6 +28,19 @@ enum class EnemyType(
     GRUNT("Grunt", 60, 0.45f, 3.0f, 3.0f, 8, 10, 1.7f, false),
     RUSHER("Rusher", 40, 1.1f, 1.2f, 1.6f, 6, 12, 1.6f, false),
     HEAVY("Armoured heavy", 260, 0.3f, 3.5f, 3.5f, 15, 50, 1.95f, true),
+    ZOMBIE("Zombie", 45, 0.8f, 0.8f, 1.4f, 10, 8, 1.7f, false),
+}
+
+enum class Mode(val label: String) { WAVES("Wave survival"), ZONE("Enemy zone"), ZOMBIES("Zombie infection") }
+
+/** Skill-tree bonuses; each stat is capped at +15% (3 ranks x 5%). */
+data class Perks(
+    val reloadMul: Float = 1f, val eliteDmgMul: Float = 1f, val maxHpMul: Float = 1f,
+    val regenDelay: Float = 5f, val telegraphBonus: Float = 0f, val radarRange: Float = 8f,
+)
+
+enum class Streak(val label: String, val kills: Int) {
+    RADAR("Radar sweep", 3), SENTRY("Sentry turret", 5), DRONE("Attack drone", 7), AIRSTRIKE("Air strike", 10)
 }
 
 /** A box part of an enemy body, in the enemy's local frame (feet at origin, facing -z). */
@@ -97,11 +110,25 @@ interface SaveStore { fun load(): Pair<Int, Int>; fun save(level: Int, xp: Int) 
 object Progression {
     const val MAX_LEVEL = 10
     fun xpToNext(level: Int) = 100 + 50 * (level - 1)
+    /** XP earned outside a fight (loot crates, missions). Returns the new (level, xp). */
+    fun add(level: Int, xp: Int, amount: Int): Pair<Int, Int> {
+        var l = level; var x = xp + amount
+        while (l < MAX_LEVEL && x >= xpToNext(l)) { x -= xpToNext(l); l++ }
+        return l to if (l >= MAX_LEVEL) 0 else x
+    }
 }
 
-class Game(private val store: SaveStore, private val rng: Random = Random.Default) {
+class Game(
+    private val store: SaveStore,
+    private val rng: Random = Random.Default,
+    val mode: Mode = Mode.WAVES,
+    /** ZONE mode: waves to clear; elite zones get more heavies. */
+    private val zoneWaves: Int = 3, private val eliteZone: Boolean = false,
+    val perks: Perks = Perks(),
+) {
     // ---- player
-    var hp = 100f; val maxHp = 100f
+    val maxHp = 100f * perks.maxHpMul
+    var hp = maxHp
     var sinceHurt = 99f
     var downTimer = -1f
     var level: Int; var xp: Int
@@ -123,6 +150,18 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
     private var spawnTimer = 0f
     var floorY = Float.NaN
 
+    // ---- run results and stats (flushed to the profile for daily missions)
+    var finished = false; var result = ""
+    var kills = 0; var headshots = 0; var eliteKills = 0; var wavesCleared = 0
+    var infection = 0f                   // zombie mode: 100 = turned, run over
+
+    // ---- killstreaks
+    var streak = 0
+    val earned = mutableListOf<Streak>()
+    var radarLeft = 0f; var sentryLeft = 0f; var droneLeft = 0f
+    var sentryX = 0f; var sentryZ = 0f
+    private var sentryCd = 0f; private var droneCd = 0f
+
     // ---- feedback for the HUD / sound (consumed by the renderer each frame)
     var hitMarker = 0f; var headMarker = false
     var recoil = 0f                      // 1 right after a shot, decays to 0 (drives the on-screen gun kick)
@@ -140,7 +179,7 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
 
     fun reload() {
         if (reloadLeft > 0f || ammo[weapon] == weapon.mag) return
-        reloadLeft = weapon.reloadSec; events.add("reload")
+        reloadLeft = weapon.reloadSec * perks.reloadMul; events.add("reload")
     }
 
     private fun say(m: String) { message = m; messageTime = 2.5f }
@@ -152,11 +191,14 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
     fun update(dt: Float, cam: FloatArray, fwd: FloatArray, triggerDown: Boolean, pressCount: Int) {
         hitMarker = max(0f, hitMarker - dt); recoil = max(0f, recoil - dt * 8f); hurtFlash = max(0f, hurtFlash - dt)
         messageTime = max(0f, messageTime - dt)
-        if (floorY.isNaN()) return
+        if (floorY.isNaN() || finished) return
 
         if (downTimer >= 0f) {
             downTimer -= dt
-            if (downTimer < 0f) { hp = maxHp; enemies.clear(); toSpawn.clear(); wave = max(0, wave - 1); waveBreak = 2f; say("Back in. Wave ${wave + 1} restarts") }
+            if (downTimer < 0f) {
+                if (mode == Mode.ZOMBIES) { end("Overrun on wave $wave"); return }
+                hp = maxHp; enemies.clear(); toSpawn.clear(); wave = max(0, wave - 1); waveBreak = 2f; say("Back in. Wave ${wave + 1} restarts")
+            }
             return
         }
 
@@ -173,8 +215,9 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
 
         // regen
         sinceHurt += dt
-        if (sinceHurt > 5f) hp = min(maxHp, hp + 10f * dt)
+        if (sinceHurt > perks.regenDelay) hp = min(maxHp, hp + 10f * dt)
 
+        updateStreaks(dt, cam)
         updateEnemies(dt, cam)
         updateWaves(dt, cam, fwd)
     }
@@ -199,7 +242,8 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
             }
             best?.let { h ->
                 val falloff = if (weapon == WeaponType.SHOTGUN) (1.4f - h.dist * 0.12f).coerceIn(0.3f, 1.4f) else 1f
-                val dmg = (weapon.damage * falloff * if (h.head) 2f else 1f).toInt()
+                val elite = if (h.enemy.type.elite) perks.eliteDmgMul else 1f
+                val dmg = (weapon.damage * falloff * elite * if (h.head) 2f else 1f).toInt()
                 h.enemy.hp -= dmg; h.enemy.hitFlash = 0.12f
                 anyHit = true; anyHead = anyHead || h.head
                 if (h.enemy.hp <= 0 && h.enemy.alive) kill(h.enemy, h.head)
@@ -211,8 +255,53 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
     private fun kill(e: Enemy, head: Boolean) {
         e.deadFor = 0f; e.telegraph = -1f
         events.add("kill")
+        kills++; if (head) headshots++; if (e.type.elite) eliteKills++
         addXp(e.type.xp + if (head) 5 else 0)
+        streak++
+        Streak.values().firstOrNull { it.kills == streak }?.let { earned.add(it); events.add("streak"); say("${it.label} ready!") }
     }
+
+    /** Uses the best killstreak earned so far. */
+    fun callStreak() {
+        val s = earned.maxByOrNull { it.kills } ?: return
+        earned.remove(s)
+        when (s) {
+            Streak.RADAR -> radarLeft = 15f
+            Streak.SENTRY -> { sentryLeft = 20f; sentryX = lastCam[0]; sentryZ = lastCam[2] }
+            Streak.DRONE -> droneLeft = 20f
+            Streak.AIRSTRIKE -> {
+                for (e in enemies) if (e.alive) { e.hp -= if (e.type.elite) 200 else 999; e.hitFlash = 0.3f; if (e.hp <= 0) kill(e, false) }
+                events.add("airstrike")
+            }
+        }
+        say("${s.label}!")
+    }
+
+    private val lastCam = FloatArray(3)
+
+    private fun nearestEnemy(x: Float, z: Float, range: Float): Enemy? =
+        enemies.filter { it.alive }.minByOrNull { (it.x - x) * (it.x - x) + (it.z - z) * (it.z - z) }
+            ?.takeIf { (it.x - x) * (it.x - x) + (it.z - z) * (it.z - z) < range * range }
+
+    private fun autoHit(e: Enemy, dmg: Int) {
+        e.hp -= dmg; e.hitFlash = 0.12f
+        if (e.hp <= 0 && e.alive) kill(e, false)
+    }
+
+    private fun updateStreaks(dt: Float, cam: FloatArray) {
+        cam.copyInto(lastCam)
+        radarLeft = max(0f, radarLeft - dt)
+        if (sentryLeft > 0f) {
+            sentryLeft -= dt; sentryCd -= dt
+            if (sentryCd <= 0f) { sentryCd = 0.5f; nearestEnemy(sentryX, sentryZ, 12f)?.let { autoHit(it, 15); events.add("sentry") } }
+        }
+        if (droneLeft > 0f) {
+            droneLeft -= dt; droneCd -= dt
+            if (droneCd <= 0f) { droneCd = 1f; nearestEnemy(cam[0], cam[2], 30f)?.let { autoHit(it, 30); events.add("drone") } }
+        }
+    }
+
+    private fun end(text: String) { finished = true; result = text; say(text); save() }
 
     fun addXp(amount: Int) {
         if (level >= Progression.MAX_LEVEL) return
@@ -253,13 +342,19 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
                 }
             } else {
                 e.telegraph += dt
-                if (e.telegraph >= TELEGRAPH) {
+                if (e.telegraph >= TELEGRAPH + perks.telegraphBonus) {
                     e.telegraph = -1f
                     e.attackTimer = e.type.attackEvery * (0.8f + rng.nextFloat() * 0.4f)
                     // Dodge: step sideways 0.6 m or crouch 0.35 m during the wind-up.
                     val mx = cam[0] - e.dodgeRefX; val mz = cam[2] - e.dodgeRefZ
                     val dodged = sqrt(mx * mx + mz * mz) > 0.6f || e.dodgeRefY - cam[1] > 0.35f
-                    if (dodged) say("Dodged!") else hurt(e.type.damage.toFloat())
+                    if (dodged) say("Dodged!") else {
+                        hurt(e.type.damage.toFloat())
+                        if (e.type == EnemyType.ZOMBIE) {
+                            infection = min(100f, infection + 15f)
+                            if (infection >= 100f) end("You turned! Survived ${wave - 1} waves")
+                        }
+                    }
                 }
             }
         }
@@ -267,15 +362,21 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
 
     private fun hurt(d: Float) {
         hp -= d; sinceHurt = 0f; hurtFlash = 0.35f; events.add("hurt")
-        if (hp <= 0f) { hp = 0f; downTimer = 4f; say("You're down"); save() }
+        if (hp <= 0f) { hp = 0f; downTimer = 4f; streak = 0; say("You're down"); save() }
     }
 
     private fun updateWaves(dt: Float, cam: FloatArray, fwd: FloatArray) {
         if (toSpawn.isEmpty() && enemies.isEmpty()) {
             if (waveBreak <= 0f) {
-                if (wave > 0) { addXp(20 * wave); save() }
+                if (wave > 0) { addXp(20 * wave); wavesCleared++; save() }
+                if (mode == Mode.ZOMBIES && wave > 0) infection = max(0f, infection - 25f)
+                if (mode == Mode.ZONE && wave >= zoneWaves) { addXp(if (eliteZone) 150 else 75); end("Zone cleared!"); return }
                 wave++
-                toSpawn = waveRoster(wave).toMutableList()
+                toSpawn = when (mode) {
+                    Mode.ZOMBIES -> zombieRoster(wave)
+                    Mode.ZONE -> waveRoster(wave + if (eliteZone) 2 else 0)
+                    Mode.WAVES -> waveRoster(wave)
+                }.toMutableList()
                 spawnTimer = 0f; waveBreak = 4f
                 say("Wave $wave")
             } else {
@@ -285,7 +386,7 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
         }
         if (toSpawn.isNotEmpty()) {
             spawnTimer -= dt
-            if (spawnTimer <= 0f) { spawn(toSpawn.removeAt(0), cam, fwd); spawnTimer = 1.5f }
+            if (spawnTimer <= 0f) { spawn(toSpawn.removeAt(0), cam, fwd); spawnTimer = if (mode == Mode.ZOMBIES) 0.8f else 1.5f }
         }
     }
 
@@ -306,6 +407,7 @@ class Game(private val store: SaveStore, private val rng: Random = Random.Defaul
             return List(elites) { EnemyType.HEAVY } + List(rushers) { EnemyType.RUSHER } +
                 List(max(0, n - elites - rushers)) { EnemyType.GRUNT }
         }
+        fun zombieRoster(wave: Int) = List(3 + wave * 2) { EnemyType.ZOMBIE }
     }
 }
 

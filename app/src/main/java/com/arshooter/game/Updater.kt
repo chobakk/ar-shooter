@@ -52,7 +52,7 @@ object Updater {
                 val id = installer.createSession(params)
                 installer.openSession(id).use { session ->
                     get(url).use { input -> session.openWrite("app.apk", 0, -1).use { out -> input.copyTo(out); session.fsync(out) } }
-                    val intent = Intent(activity, MainActivity::class.java).setAction(ACTION_STATUS)
+                    val intent = Intent(activity, MenuActivity::class.java).setAction(ACTION_STATUS)
                     val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
                     session.commit(PendingIntent.getActivity(activity, 0, intent, flags).intentSender)
                 }
