@@ -24,6 +24,7 @@
             <ProgressBar android:id="@+id/hpBar" style="@android:style/Widget.Material.ProgressBar.Horizontal"
                 android:layout_width="160dp" android:layout_height="wrap_content" android:max="100" android:progress="100"
                 android:progressTint="#4CDB6A" />
+            <TextView android:id="@+id/lightBtn" style="@style/Pill" android:text="LIGHT OFF" android:layout_marginTop="6dp" />
         </LinearLayout>
         <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
             android:orientation="vertical" android:gravity="center_horizontal">

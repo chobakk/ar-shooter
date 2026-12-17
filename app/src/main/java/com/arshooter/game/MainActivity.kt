@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var sfx: Sfx
     private var session: Session? = null
     private var installRequested = false
+    private var torchOn = false
     private val prefs by lazy { getSharedPreferences("save", Context.MODE_PRIVATE) }
 
     private lateinit var hpText: TextView; private lateinit var hpBar: ProgressBar
@@ -80,6 +81,12 @@ class MainActivity : Activity() {
         }
         findViewById<View>(R.id.reloadBtn).setOnClickListener { glView.queueEvent { game.reload() } }
         findViewById<View>(R.id.swapBtn).setOnClickListener { glView.queueEvent { game.swapWeapon() } }
+        val lightBtn = findViewById<TextView>(R.id.lightBtn)
+        lightBtn.setOnClickListener {
+            torchOn = !torchOn
+            lightBtn.text = if (torchOn) "LIGHT ON" else "LIGHT OFF"
+            applyTorch()
+        }
         startBtn.setOnClickListener { renderer.calibrating = false }
         findViewById<View>(R.id.skipBtn).setOnClickListener { renderer.skipRequested = true }
         calibBtn.setOnClickListener { renderer.triggerDown = false; renderer.calibrating = true }
@@ -126,7 +133,18 @@ class MainActivity : Activity() {
         }
         try { session?.resume() } catch (e: Exception) { hintText.text = "Camera is busy. Close other camera apps and reopen."; session = null; return }
         renderer.session = session
+        applyTorch()
         glView.onResume()
+    }
+
+    /** ARCore owns the camera, so the torch is switched through ARCore's flash mode. */
+    private fun applyTorch() {
+        val s = session ?: return
+        try {
+            s.configure(s.config.apply { flashMode = if (torchOn) Config.FlashMode.TORCH else Config.FlashMode.OFF })
+        } catch (e: Exception) {
+            if (torchOn) android.widget.Toast.makeText(this, "This phone can't use the flashlight during AR", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onPause() {

@@ -17,8 +17,8 @@ import kotlin.concurrent.thread
  * Release tags are "build-N" where N is the APK's versionCode (the CI run number).
  */
 object Updater {
-    // Public, APKs-only repository; the code repository stays private.
-    private const val REPO = "chobakk/ar-shooter-releases"
+    // Must be public: the app reads releases without any login.
+    private const val REPO = "chobakk/ar-shooter"
     const val ACTION_STATUS = "com.arshooter.game.INSTALL_STATUS"
 
     fun check(activity: Activity) = thread(isDaemon = true) {
