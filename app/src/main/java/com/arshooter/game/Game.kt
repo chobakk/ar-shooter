@@ -47,13 +47,14 @@ enum class Streak(val label: String, val kills: Int) {
 class Part(val cx: Float, val cy: Float, val cz: Float, val sx: Float, val sy: Float, val sz: Float, val head: Boolean = false)
 
 fun partsFor(t: EnemyType): List<Part> {
-    val s = t.height / 1.7f
-    val w = if (t.elite) 1.35f else 1f
+    // Proportions of the skeleton models (big skull, short body), as fractions of the enemy's height.
+    val h = t.height
+    val w = if (t.elite) 1.3f else 1f
     return listOf(
-        Part(0f, 0.42f * s, 0f, 0.36f * s * w, 0.84f * s, 0.24f * s * w),          // legs
-        Part(0f, 1.15f * s, 0f, 0.5f * s * w, 0.62f * s, 0.3f * s * w),           // torso
-        Part(0f, 1.58f * s, 0f, 0.24f * s, 0.24f * s, 0.24f * s, head = true),     // head
-        Part(0.22f * s * w, 1.12f * s, -0.3f * s, 0.08f, 0.1f, 0.5f * s),          // gun
+        Part(0f, 0.14f * h, 0f, 0.28f * h * w, 0.28f * h, 0.22f * h * w),              // legs
+        Part(0f, 0.42f * h, 0f, 0.42f * h * w, 0.3f * h, 0.3f * h * w),                // torso
+        Part(0f, 0.77f * h, 0f, 0.44f * h, 0.42f * h, 0.42f * h, head = true),         // skull
+        Part(0.2f * h * w, 0.4f * h, -0.25f * h, 0.08f, 0.1f, 0.4f * h),               // weapon arm
     )
 }
 
@@ -65,6 +66,7 @@ class Enemy(val type: EnemyType, var x: Float, var z: Float) {
     var dodgeRefX = 0f; var dodgeRefY = 0f; var dodgeRefZ = 0f
     var deadFor = -1f            // >=0 once dead (death animation time)
     var hitFlash = 0f
+    var rising = 0f              // >0 while climbing out of the ground after spawning; it can be shot but does not act
     val parts = partsFor(type)
     val alive get() = deadFor < 0f
 }
@@ -326,6 +328,7 @@ class Game(
             val dx = cam[0] - e.x; val dz = cam[2] - e.z
             val dist = sqrt(dx * dx + dz * dz)
             e.yaw = atan2(-dx, -dz)   // face the player (local -z towards camera)
+            if (e.rising > 0f) { e.rising -= dt; continue }
             if (e.telegraph < 0f) {
                 // Move to keeping distance, a little sideways drift so they don't line up.
                 if (dist > e.type.keepDist + 0.2f) {
@@ -395,11 +398,12 @@ class Game(
         val heading = atan2(fwd[0], fwd[2])
         val ang = heading + Math.toRadians(((rng.nextFloat() * 2 - 1) * 50f).toDouble()).toFloat()
         val d = 3.5f + rng.nextFloat() * 2.5f
-        enemies.add(Enemy(t, cam[0] + sin(ang) * d, cam[2] + cos(ang) * d))
+        enemies.add(Enemy(t, cam[0] + sin(ang) * d, cam[2] + cos(ang) * d).also { it.rising = RISE_SEC })
     }
 
     companion object {
         const val TELEGRAPH = 0.9f
+        const val RISE_SEC = 1.6f
         fun waveRoster(wave: Int): List<EnemyType> {
             val n = 2 + wave
             val elites = wave / 3
