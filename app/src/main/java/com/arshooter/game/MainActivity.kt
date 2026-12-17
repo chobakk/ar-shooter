@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -83,6 +84,7 @@ class MainActivity : Activity() {
         findViewById<View>(R.id.skipBtn).setOnClickListener { renderer.skipRequested = true }
         calibBtn.setOnClickListener { renderer.triggerDown = false; renderer.calibrating = true }
 
+        Updater.check(this)
         if (!prefs.getBoolean("aware_ok", false)) {
             AlertDialog.Builder(this)
                 .setTitle("Stay aware of your surroundings")
@@ -91,6 +93,11 @@ class MainActivity : Activity() {
                 .setPositiveButton("I understand") { _, _ -> prefs.edit().putBoolean("aware_ok", true).apply() }
                 .show()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
     }
 
     override fun onResume() {
