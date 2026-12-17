@@ -20,6 +20,7 @@ data class Hud(
     val hitMarker: Boolean, val head: Boolean, val hurt: Float,
     val left: Boolean, val right: Boolean, val warnLeft: Boolean, val warnRight: Boolean,
     val hint: String, val down: Boolean,
+    val calibrating: Boolean, val calibStep: String, val calibProgress: Int, val floorReady: Boolean,
 )
 
 class GameRenderer(private val activity: MainActivity, private val game: Game, private val sfx: Sfx) : GLSurfaceView.Renderer {
@@ -35,7 +36,10 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     private var textureSession: Session? = null
     private var lastTs = 0L
     private var lastHud = 0L
-    private var trackedFor = 0f
+    /** True while the guided floor calibration is showing; the game is paused meanwhile. */
+    @Volatile var calibrating = true
+    @Volatile var skipRequested = false
+    private var floorArea = 0f
 
     private val proj = FloatArray(16); private val view = FloatArray(16); private val viewProj = FloatArray(16)
     private val base = FloatArray(16); private val m = FloatArray(16)
@@ -88,19 +92,19 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 val area = p.extentX * p.extentZ
                 if (area > bestArea) { bestArea = area; best = p }
             }
-            trackedFor += dt
+            floorArea = bestArea
             if (best != null) game.floorY = best.centerPose.ty()
-            // Don't make players wait for a perfect scan: guess the floor from phone height, refine when a plane shows up.
-            else if (game.floorY.isNaN() && trackedFor > FLOOR_GUESS_AFTER) game.floorY = cam[1] - 1.35f
-            if (game.floorY.isNaN()) hint = "Scanning the floor... point the phone down (${(FLOOR_GUESS_AFTER - trackedFor + 1).toInt()})"
+            // Skip = guess the floor from typical phone height; a real plane still replaces it later.
+            if (skipRequested) { skipRequested = false; if (game.floorY.isNaN()) game.floorY = cam[1] - 1.35f; calibrating = false }
 
-            game.update(dt, cam, fwd, triggerDown, pressCount)
+            if (!calibrating) game.update(dt, cam, fwd, triggerDown, pressCount)
 
             camera.getProjectionMatrix(proj, 0, 0.05f, 100f)
             camera.getViewMatrix(view, 0)
             Matrix.multiplyMM(viewProj, 0, proj, 0, view, 0)
             val light = (frame.lightEstimate.pixelIntensity * 2f).coerceIn(0.55f, 1.3f)
             boxes.begin()
+            if (calibrating) drawPlanes(s, best)
             val halfTan = 1f / proj[0]
             for (e in game.enemies) {
                 drawEnemy(e, light)
@@ -112,7 +116,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                     if (eye[0] < 0) { left = true; if (e.telegraph >= 0) warnL = true } else { right = true; if (e.telegraph >= 0) warnR = true }
                 }
             }
-            if (game.downTimer < 0f) drawGun(light)
+            if (game.downTimer < 0f && !calibrating) drawGun(light)
         }
 
         while (game.events.isNotEmpty()) {
@@ -130,9 +134,30 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 level = game.level, xp = game.xp, xpNext = Progression.xpToNext(game.level), wave = game.wave,
                 message = if (game.messageTime > 0f) game.message else "",
                 hitMarker = game.hitMarker > 0f, head = game.headMarker, hurt = game.hurtFlash,
-                left = left, right = right, warnLeft = warnL, warnRight = warnR, hint = hint, down = game.downTimer >= 0f,
+                left = left, right = right, warnLeft = warnL, warnRight = warnR, hint = if (calibrating) "" else hint, down = game.downTimer >= 0f,
+                calibrating = calibrating,
+                calibStep = when {
+                    camera.trackingState != TrackingState.TRACKING -> "Step 1 of 3\nHold the phone up and move it slowly so it can see the room.\n$hint"
+                    floorArea == 0f -> "Step 1 of 3\nPoint the phone at the floor, about two steps in front of you."
+                    floorArea < FLOOR_TARGET_AREA -> "Step 2 of 3\nSlowly sweep the phone left and right over the floor until the blue area is big."
+                    else -> "Step 3 of 3\nFloor found! Tap START when you're ready."
+                },
+                calibProgress = (floorArea / FLOOR_TARGET_AREA * 100).toInt().coerceAtMost(100),
+                floorReady = floorArea >= FLOOR_TARGET_AREA,
             ))
         }
+    }
+
+    /** Detected floor shown in blue during calibration (the chosen floor brighter). */
+    private fun drawPlanes(s: Session, best: Plane?) {
+        GLES20.glDepthMask(false)
+        for (p in s.getAllTrackables(Plane::class.java)) {
+            if (p.trackingState != TrackingState.TRACKING || p.type != Plane.Type.HORIZONTAL_UPWARD_FACING || p.subsumedBy != null) continue
+            p.centerPose.toMatrix(m, 0)
+            Matrix.scaleM(m, 0, p.extentX, 0.005f, p.extentZ)
+            if (p == best) boxes.draw(m, viewProj, 0.2f, 0.7f, 1f, 0.45f, 1.2f) else boxes.draw(m, viewProj, 0.6f, 0.6f, 0.6f, 0.2f, 1f)
+        }
+        GLES20.glDepthMask(true)
     }
 
     /** First-person weapon, drawn in camera space on top of everything. */
@@ -206,7 +231,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     }
 
     companion object {
-        const val FLOOR_GUESS_AFTER = 2.5f
+        const val FLOOR_TARGET_AREA = 1.5f   // square metres of floor seen before START unlocks
         // Gun parts in camera space: centre x,y,z, size x,y,z, grey level. Original blocky shapes, not real-world models.
         private val GUNS = mapOf(
             WeaponType.RIFLE to listOf(

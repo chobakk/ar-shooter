@@ -25,7 +25,11 @@
                 android:layout_width="160dp" android:layout_height="wrap_content" android:max="100" android:progress="100"
                 android:progressTint="#4CDB6A" />
         </LinearLayout>
-        <TextView android:id="@+id/waveText" style="@style/Hud" android:textSize="20sp" />
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:orientation="vertical" android:gravity="center_horizontal">
+            <TextView android:id="@+id/waveText" style="@style/Hud" android:textSize="20sp" />
+            <TextView android:id="@+id/calibBtn" style="@style/Pill" android:text="CALIBRATE" android:layout_marginTop="6dp" />
+        </LinearLayout>
         <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
             android:orientation="vertical" android:gravity="end">
             <TextView android:id="@+id/levelText" style="@style/Hud" android:text="LVL 1" />
@@ -43,6 +47,7 @@
     <TextView android:id="@+id/weaponText" style="@style/Hud" android:textSize="18sp"
         android:layout_gravity="center_horizontal|bottom" android:layout_marginBottom="24dp" />
 
+    <FrameLayout android:id="@+id/controls" android:layout_width="match_parent" android:layout_height="match_parent">
     <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:layout_gravity="start|bottom" android:padding="20dp" android:orientation="horizontal">
         <TextView android:id="@+id/reloadBtn" style="@style/Btn" android:text="RELOAD" />
@@ -52,4 +57,22 @@
     <TextView android:id="@+id/fireBtn" style="@style/Btn" android:text="FIRE"
         android:layout_width="120dp" android:layout_height="120dp" android:textSize="20sp"
         android:layout_gravity="end|bottom" android:layout_margin="24dp" android:background="@drawable/fire_btn" />
+    </FrameLayout>
+
+    <!-- guided floor calibration -->
+    <LinearLayout android:id="@+id/calibPanel" android:layout_width="420dp" android:layout_height="wrap_content"
+        android:layout_gravity="center" android:orientation="vertical" android:gravity="center_horizontal"
+        android:padding="20dp" android:background="@drawable/panel">
+        <TextView style="@style/Hud" android:text="Calibrate the floor" android:textSize="22sp" />
+        <TextView android:id="@+id/calibText" style="@style/Hud" android:gravity="center" android:layout_marginTop="10dp"
+            android:minLines="3" android:textStyle="normal" />
+        <ProgressBar android:id="@+id/calibBar" style="@android:style/Widget.Material.ProgressBar.Horizontal"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp"
+            android:max="100" android:progressTint="#33B5FF" />
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="14dp">
+            <TextView android:id="@+id/skipBtn" style="@style/Pill" android:text="SKIP (GUESS FLOOR)" />
+            <TextView android:id="@+id/startBtn" style="@style/Pill" android:text="START" android:layout_marginStart="16dp"
+                android:background="@drawable/start_btn" android:visibility="gone" />
+        </LinearLayout>
+    </LinearLayout>
 </FrameLayout>

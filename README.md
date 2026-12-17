@@ -8,7 +8,8 @@ Native Android AR shooter (Kotlin + ARCore). Version 1 works fully offline.
 3. Open **AR Shooter**. Allow the camera. If asked, install/update "Google Play Services for AR".
 
 ## How to play (Phase 0 prototype)
-- Point the phone at the floor and move it slowly until the hint disappears.
+- Follow the calibration screen: point at the floor, sweep slowly until the blue area fills the bar, tap START.
+  Tap CALIBRATE at the top anytime to redo it, or SKIP to let the game guess the floor.
 - Enemies walk in from in front of you. Aim with the crosshair by moving the phone, hold **FIRE**.
 - When an enemy flashes red it is about to shoot: step sideways (about half a metre) or crouch to dodge.
 - Headshots do double damage. XP and level are saved on the phone. The shotgun unlocks at level 8.

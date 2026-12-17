@@ -39,6 +39,8 @@ class MainActivity : Activity() {
     private lateinit var hintText: TextView; private lateinit var weaponText: TextView
     private lateinit var leftArrow: TextView; private lateinit var rightArrow: TextView
     private lateinit var hurtOverlay: View; private lateinit var crosshair: CrosshairView
+    private lateinit var calibPanel: View; private lateinit var calibText: TextView; private lateinit var calibBar: ProgressBar
+    private lateinit var startBtn: View; private lateinit var calibBtn: View; private lateinit var controls: View
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,6 +53,8 @@ class MainActivity : Activity() {
         hintText = findViewById(R.id.hintText); weaponText = findViewById(R.id.weaponText)
         leftArrow = findViewById(R.id.leftArrow); rightArrow = findViewById(R.id.rightArrow)
         hurtOverlay = findViewById(R.id.hurtOverlay); crosshair = findViewById(R.id.crosshair)
+        calibPanel = findViewById(R.id.calibPanel); calibText = findViewById(R.id.calibText); calibBar = findViewById(R.id.calibBar)
+        startBtn = findViewById(R.id.startBtn); calibBtn = findViewById(R.id.calibBtn); controls = findViewById(R.id.controls)
 
         game = Game(object : SaveStore {
             override fun load() = prefs.getInt("level", 1) to prefs.getInt("xp", 0)
@@ -75,6 +79,9 @@ class MainActivity : Activity() {
         }
         findViewById<View>(R.id.reloadBtn).setOnClickListener { glView.queueEvent { game.reload() } }
         findViewById<View>(R.id.swapBtn).setOnClickListener { glView.queueEvent { game.swapWeapon() } }
+        startBtn.setOnClickListener { renderer.calibrating = false }
+        findViewById<View>(R.id.skipBtn).setOnClickListener { renderer.skipRequested = true }
+        calibBtn.setOnClickListener { renderer.triggerDown = false; renderer.calibrating = true }
 
         if (!prefs.getBoolean("aware_ok", false)) {
             AlertDialog.Builder(this)
@@ -169,6 +176,11 @@ class MainActivity : Activity() {
         rightArrow.setTextColor(if (h.warnRight) Color.RED else Color.WHITE)
         hurtOverlay.alpha = (h.hurt * 1.2f).coerceAtMost(0.45f) + if (h.down) 0.4f else 0f
         crosshair.setState(h.hitMarker, h.head)
+        calibPanel.visibility = if (h.calibrating) View.VISIBLE else View.GONE
+        calibText.text = h.calibStep; calibBar.progress = h.calibProgress
+        startBtn.visibility = if (h.floorReady) View.VISIBLE else View.GONE
+        val playing = if (h.calibrating) View.INVISIBLE else View.VISIBLE
+        calibBtn.visibility = playing; controls.visibility = playing; crosshair.visibility = playing; weaponText.visibility = playing
     }
 }
 
