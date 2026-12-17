@@ -58,7 +58,7 @@ class Sfx(ctx: Context) {
     }
 
     companion object {
-        private val ALIAS = mapOf("shot" to "rifle", "sentry" to "pistol")
+        private val ALIAS = mapOf("shot" to "rifle", "sentry" to "pistol", "explosion" to "airstrike")
         private val VOLUME = mapOf("sentry" to 0.45f, "step" to 0.6f, "empty" to 0.7f, "drone" to 0.7f)
         private val RATE = mapOf("empty" to 1.4f)
         private val PRIORITY = mapOf("rifle" to 2, "pistol" to 2, "shotgun" to 2, "warn" to 3, "hurt" to 3)

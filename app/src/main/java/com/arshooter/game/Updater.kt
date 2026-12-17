@@ -6,6 +6,9 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -27,14 +30,15 @@ object Updater {
             val latest = json.getString("tag_name").removePrefix("build-").toIntOrNull() ?: return@thread
             if (latest <= currentVersion(activity)) return@thread
             val assets = json.getJSONArray("assets")
-            val apkUrl = (0 until assets.length()).map { assets.getJSONObject(it) }
-                .firstOrNull { it.getString("name").endsWith(".apk") }?.getString("browser_download_url") ?: return@thread
+            val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
+                .firstOrNull { it.getString("name").endsWith(".apk") } ?: return@thread
+            val apkUrl = apk.getString("browser_download_url"); val size = apk.optLong("size", -1)
             activity.runOnUiThread {
                 if (activity.isFinishing) return@runOnUiThread
                 AlertDialog.Builder(activity)
                     .setTitle("Update available")
                     .setMessage("Version 0.1.$latest is ready. Download and install it now?")
-                    .setPositiveButton("Update") { _, _ -> download(activity, apkUrl) }
+                    .setPositiveButton("Update") { _, _ -> download(activity, apkUrl, size) }
                     .setNegativeButton("Later", null)
                     .show()
             }
@@ -43,21 +47,41 @@ object Updater {
         }
     }
 
-    private fun download(activity: Activity, url: String) {
-        Toast.makeText(activity, "Downloading update...", Toast.LENGTH_LONG).show()
+    private fun download(activity: Activity, url: String, size: Long) {
+        val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        val text = TextView(activity).apply { text = "Starting..." }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL; val p = (24 * resources.displayMetrics.density).toInt(); setPadding(p, p / 2, p, 0)
+            addView(bar); addView(text)
+        }
+        val dlg = AlertDialog.Builder(activity).setTitle("Downloading update").setView(box).setCancelable(false).show()
+        var lastUi = 0L
+        fun progress(done: Long) {
+            val now = System.currentTimeMillis(); if (now - lastUi < 100) return; lastUi = now
+            activity.runOnUiThread {
+                val mb = "%.1f".format(done / 1_048_576.0)
+                if (size > 0) { bar.progress = (done * 100 / size).toInt(); text.text = "${bar.progress}%  ·  $mb / ${"%.1f".format(size / 1_048_576.0)} MB" }
+                else { bar.isIndeterminate = true; text.text = "$mb MB" }
+            }
+        }
         thread(isDaemon = true) {
             try {
                 val installer = activity.packageManager.packageInstaller
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 val id = installer.createSession(params)
                 installer.openSession(id).use { session ->
-                    get(url).use { input -> session.openWrite("app.apk", 0, -1).use { out -> input.copyTo(out); session.fsync(out) } }
+                    get(url).use { input -> session.openWrite("app.apk", 0, -1).use { out ->
+                        val buf = ByteArray(64 * 1024); var done = 0L
+                        while (true) { val n = input.read(buf); if (n < 0) break; out.write(buf, 0, n); done += n; progress(done) }
+                        session.fsync(out)
+                    } }
+                    activity.runOnUiThread { dlg.dismiss() }
                     val intent = Intent(activity, MenuActivity::class.java).setAction(ACTION_STATUS)
                     val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
                     session.commit(PendingIntent.getActivity(activity, 0, intent, flags).intentSender)
                 }
             } catch (e: Exception) {
-                activity.runOnUiThread { Toast.makeText(activity, "Update failed: ${e.message}", Toast.LENGTH_LONG).show() }
+                activity.runOnUiThread { dlg.dismiss(); Toast.makeText(activity, "Update failed: ${e.message}", Toast.LENGTH_LONG).show() }
             }
         }
     }

@@ -38,6 +38,9 @@ def main(src, dst):
         # name: [(file, max seconds, peak dB)]
         "rifle": [(S("firearms/AR-15/D_32P.wav"), 0.55, -1), (S("firearms/AR-15/D_24P.wav"), 0.55, -1.5)],
         "pistol": [(S("firearms/Walther PPQ/X_39P.wav"), 0.5, -1.5), (S("firearms/Walther PPQ/X_31P.wav"), 0.5, -2)],
+        "sniper": [(S("firearms/Savage 10 .300 Blackout/T_27P.wav"), 1.0, -0.5)],
+        "lmg": [(S("firearms/AK-47/C_28P.wav"), 0.5, -1), (S("firearms/AK-47/C_31P.wav"), 0.5, -1.5)],
+        "launcher": [(S("scifi/Audio/thrusterFire_00{0}.ogg".format(i)), 0.8, -2) for i in range(2)],
         "shotgun": [(S("firearms/Nova/O_21P.wav"), 0.9, -0.5), (S("firearms/Nova/O_17P.wav"), 0.9, -1)],
         "empty": [(S("rpg/OGG/metalClick.ogg"), 0.2, -8)],
         "hit": [(S(f"impact/Audio/impactPunch_medium_00{i}.ogg"), 0.3, -5) for i in range(3)],

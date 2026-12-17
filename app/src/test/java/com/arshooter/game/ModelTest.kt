@@ -19,7 +19,7 @@ class ModelTest {
         val anim = AnimSet(asset("skeleton.anim"))
         assertTrue(anim.joints <= AnimState.MAX_JOINTS)
         for (c in listOf("idle", "walk", "run", "shoot", "cast", "slash", "chop", "punch", "death", "spawn")) assertTrue(c, c in anim.clips)
-        for (m in listOf("minion", "mage", "rogue", "warrior", "zombie")) {
+        for (m in listOf("minion", "mage", "rogue", "warrior", "guard", "zombie")) {
             val mesh = MeshData(asset("skel_$m.mesh"))
             assertEquals(anim.joints, mesh.jointCount)
             assertTrue(mesh.png != null)
@@ -41,7 +41,7 @@ class ModelTest {
     }
 
     @Test fun gunsAreStatic() {
-        for (g in listOf("rifle", "pistol", "shotgun")) {
+        for (g in WeaponType.values().map { if (it == WeaponType.SIDEARM) "pistol" else it.name.lowercase() }) {
             val m = MeshData(asset("gun_$g.mesh"))
             assertEquals(1, m.jointCount)
             assertTrue(m.minZ < 0f && m.maxZ > 0f)

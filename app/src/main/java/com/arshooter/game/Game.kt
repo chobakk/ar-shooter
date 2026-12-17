@@ -19,6 +19,22 @@ enum class WeaponType(
     SIDEARM("Sidearm", 25, 1, 0.6f, 5f, false, 12, 1.2f, 1),
     RIFLE("Assault rifle", 20, 1, 1.2f, 10f, true, 30, 2.0f, 1),
     SHOTGUN("Shotgun", 14, 8, 5f, 1.2f, false, 6, 2.5f, 8),
+    SMG("SMG", 14, 1, 1.8f, 14f, true, 32, 1.6f, 5),
+    MARKSMAN("Marksman rifle", 45, 1, 0.3f, 3f, false, 10, 2.2f, 12),
+    SNIPER("Sniper rifle", 110, 1, 0.1f, 0.8f, false, 5, 3.0f, 18),
+    LMG("LMG", 22, 1, 2.2f, 11f, true, 80, 4.0f, 25),
+    LAUNCHER("Launcher", 150, 1, 0f, 0.6f, false, 3, 3.5f, 30),   // splash damage around the impact
+}
+
+/** One attachment per weapon, unlocked by kills with that weapon. Each one trades a stat. */
+enum class Attachment(
+    val label: String, val desc: String, val kills: Int,
+    val mag: Float = 1f, val reload: Float = 1f, val spread: Float = 1f, val damage: Float = 1f, val rate: Float = 1f,
+) {
+    EXT_MAG("Extended mag", "+50% magazine, 15% slower reload", 25, mag = 1.5f, reload = 1.15f),
+    GRIP("Grip", "40% tighter spread, 10% slower fire rate", 50, spread = 0.6f, rate = 0.9f),
+    LONG_BARREL("Long barrel", "+10% damage, 10% slower fire rate", 100, damage = 1.1f, rate = 0.9f),
+    SCOPE("Scope", "Half the spread, 15% slower reload", 150, spread = 0.5f, reload = 1.15f),
 }
 
 enum class EnemyType(
@@ -29,6 +45,13 @@ enum class EnemyType(
     RUSHER("Rusher", 40, 1.1f, 1.2f, 1.6f, 6, 12, 1.6f, false),
     HEAVY("Armoured heavy", 260, 0.3f, 3.5f, 3.5f, 15, 50, 1.95f, true),
     ZOMBIE("Zombie", 45, 0.8f, 0.8f, 1.4f, 10, 8, 1.7f, false),
+    SNIPER("Sniper", 110, 0.35f, 6.5f, 4.5f, 22, 45, 1.75f, true),          // long, visible wind-up
+    SHIELD("Shield bearer", 200, 0.4f, 2.5f, 3.0f, 12, 50, 1.8f, true),    // front shield blocks body shots
+    DRONE("Drone", 110, 0.9f, 3.0f, 2.2f, 8, 40, 0.5f, true),              // flies about 2 m up
+    BOSS("Zone commander", 1500, 0.35f, 4.0f, 2.6f, 20, 400, 2.4f, true);  // every 10th wave; calls reinforcements
+
+    /** Seconds of wind-up before an attack lands. */
+    val windup get() = if (this == SNIPER) 1.6f else 0.9f
 }
 
 enum class Mode(val label: String) { WAVES("Wave survival"), ZONE("Enemy zone"), ZOMBIES("Zombie infection") }
@@ -47,6 +70,11 @@ enum class Streak(val label: String, val kills: Int) {
 class Part(val cx: Float, val cy: Float, val cz: Float, val sx: Float, val sy: Float, val sz: Float, val head: Boolean = false)
 
 fun partsFor(t: EnemyType): List<Part> {
+    if (t == EnemyType.DRONE) return listOf(
+        Part(0f, 2.0f, 0f, 0.6f, 0.15f, 0.6f),                     // body
+        Part(0f, 2.15f, 0f, 0.2f, 0.15f, 0.2f, head = true),        // sensor
+        Part(0f, 1.9f, -0.25f, 0.06f, 0.06f, 0.3f),                 // gun
+    )
     // Proportions of the skeleton models (big skull, short body), as fractions of the enemy's height.
     val h = t.height
     val w = if (t.elite) 1.3f else 1f
@@ -59,6 +87,9 @@ fun partsFor(t: EnemyType): List<Part> {
 }
 
 class Enemy(val type: EnemyType, var x: Float, var z: Float) {
+    var id = 0
+    var targetId = -1            // -1 = this phone's player, else a remote player's id
+    var netX = x; var netZ = z   // client side: latest position from the host, eased towards
     var hp = type.hp
     var yaw = 0f                 // radians, rotation about y; enemy faces -z rotated by yaw
     var attackTimer = type.attackEvery * (0.6f + Random.nextFloat() * 0.6f)
@@ -67,6 +98,7 @@ class Enemy(val type: EnemyType, var x: Float, var z: Float) {
     var deadFor = -1f            // >=0 once dead (death animation time)
     var hitFlash = 0f
     var rising = 0f              // >0 while climbing out of the ground after spawning; it can be shot but does not act
+    var phase = 0                // boss: reinforcements called at 66% and 33% health
     val parts = partsFor(type)
     val alive get() = deadFor < 0f
 }
@@ -86,6 +118,19 @@ fun rayHit(e: Enemy, floorY: Float, ox: Float, oy: Float, oz: Float, dx: Float, 
         if (best == null || t < best.dist) best = HitResult(e, t, p.head)
     }
     return best
+}
+
+/** Another player in a multiplayer game, in this phone's local coordinates. */
+class RemotePlayer(val id: Int) {
+    var x = 0f; var y = 0f; var z = 0f; var hp = 100f; var name = ""
+    val alive get() = hp > 0f
+}
+
+/** Ray vs a standing player (feet on the floor, eyes at y). Returns (distance, head) or null. */
+fun rayHitPlayer(px: Float, py: Float, pz: Float, floorY: Float, ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): Pair<Float, Boolean>? {
+    val top = py + 0.15f
+    val t = slab(ox - px, oy, oz - pz, dx, dy, dz, Part(0f, (floorY + top) / 2, 0f, 0.5f, top - floorY, 0.5f)) ?: return null
+    return t to (oy + dy * t > py - 0.25f)
 }
 
 private fun slab(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, p: Part): Float? {
@@ -110,7 +155,7 @@ private fun slab(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Floa
 interface SaveStore { fun load(): Pair<Int, Int>; fun save(level: Int, xp: Int) }
 
 object Progression {
-    const val MAX_LEVEL = 10
+    const val MAX_LEVEL = 30
     fun xpToNext(level: Int) = 100 + 50 * (level - 1)
     /** XP earned outside a fight (loot crates, missions). Returns the new (level, xp). */
     fun add(level: Int, xp: Int, amount: Int): Pair<Int, Int> {
@@ -127,8 +172,8 @@ class Game(
     /** ZONE mode: waves to clear; elite zones get more heavies. */
     private val zoneWaves: Int = 3, private val eliteZone: Boolean = false,
     val perks: Perks = Perks(),
+    val attachments: Map<WeaponType, Attachment> = emptyMap(),
 ) {
-    // ---- player
     val maxHp = 100f * perks.maxHpMul
     var hp = maxHp
     var sinceHurt = 99f
@@ -138,7 +183,10 @@ class Game(
 
     // ---- weapons
     var weapon = WeaponType.RIFLE
-    val ammo = WeaponType.values().associateWith { it.mag }.toMutableMap()
+    private fun att(w: WeaponType) = attachments[w]
+    fun magOf(w: WeaponType) = (w.mag * (att(w)?.mag ?: 1f)).toInt()
+    val ammo = WeaponType.values().associateWith { magOf(it) }.toMutableMap()
+    val weaponKills = HashMap<WeaponType, Int>()   // flushed to the profile for weapon mastery
     var reloadLeft = 0f
     var cooldown = 0f
     var swapLeft = 0f
@@ -180,8 +228,8 @@ class Game(
     }
 
     fun reload() {
-        if (reloadLeft > 0f || ammo[weapon] == weapon.mag) return
-        reloadLeft = weapon.reloadSec * perks.reloadMul; events.add("reload")
+        if (reloadLeft > 0f || ammo[weapon] == magOf(weapon)) return
+        reloadLeft = weapon.reloadSec * perks.reloadMul * (att(weapon)?.reload ?: 1f); events.add("reload")
     }
 
     private fun say(m: String) { message = m; messageTime = 2.5f }
@@ -198,6 +246,7 @@ class Game(
         if (downTimer >= 0f) {
             downTimer -= dt
             if (downTimer < 0f) {
+                if (multiplayer) { hp = maxHp; say("Back in!"); return }   // others keep playing; just get back up
                 if (mode == Mode.ZOMBIES) { end("Overrun on wave $wave"); return }
                 hp = maxHp; enemies.clear(); toSpawn.clear(); wave = max(0, wave - 1); waveBreak = 2f; say("Back in. Wave ${wave + 1} restarts")
             }
@@ -207,7 +256,7 @@ class Game(
         // weapon state
         cooldown = max(0f, cooldown - dt)
         if (swapLeft > 0f) swapLeft = max(0f, swapLeft - dt)
-        if (reloadLeft > 0f) { reloadLeft -= dt; if (reloadLeft <= 0f) { reloadLeft = 0f; ammo[weapon] = weapon.mag } }
+        if (reloadLeft > 0f) { reloadLeft -= dt; if (reloadLeft <= 0f) { reloadLeft = 0f; ammo[weapon] = magOf(weapon) } }
         val newPress = pressCount != lastPress
         lastPress = pressCount
         val wantFire = if (weapon.auto) triggerDown else newPress
@@ -219,6 +268,11 @@ class Game(
         sinceHurt += dt
         if (sinceHurt > perks.regenDelay) hp = min(maxHp, hp + 10f * dt)
 
+        if (isClient) {
+            cam.copyInto(lastCam)
+            for (e in enemies) { val k = min(1f, dt * 10f); e.x += (e.netX - e.x) * k; e.z += (e.netZ - e.z) * k }
+            return
+        }
         updateStreaks(dt, cam)
         updateEnemies(dt, cam)
         updateWaves(dt, cam, fwd)
@@ -226,37 +280,81 @@ class Game(
 
     private fun fire(cam: FloatArray, fwd: FloatArray) {
         ammo[weapon] = ammo.getValue(weapon) - 1
-        cooldown = 1f / weapon.shotsPerSec
+        cooldown = 1f / (weapon.shotsPerSec * (att(weapon)?.rate ?: 1f))
         recoil = 1f
         events.add(if (weapon == WeaponType.SHOTGUN) "shotgun" else "shot")
+        if (isClient) { outShots.add(floatArrayOf(cam[0], cam[1], cam[2], fwd[0], fwd[1], fwd[2], weapon.ordinal.toFloat())); return }
+        val (anyHit, anyHead) = shoot(cam, fwd, weapon, -1)
+        if (anyHit) { hitMarker = 0.18f; headMarker = anyHead; events.add(if (anyHead) "head" else "hit") }
+    }
+
+    /** Hit test one trigger pull from shooter (-1 = this phone). Returns (hit anything, any headshot). */
+    private fun shoot(cam: FloatArray, fwd: FloatArray, weapon: WeaponType, shooter: Int): Pair<Boolean, Boolean> {
+        val at = if (shooter == -1) att(weapon) else null
+        val spread = weapon.spreadDeg * (at?.spread ?: 1f); val baseDmg = weapon.damage * (at?.damage ?: 1f)
         // Basis around the forward vector for spread.
         val up = if (abs(fwd[1]) > 0.95f) floatArrayOf(1f, 0f, 0f) else floatArrayOf(0f, 1f, 0f)
         val r = norm(cross(fwd, up)); val u = cross(r, fwd)
         var anyHit = false; var anyHead = false
         repeat(weapon.pellets) {
-            val a = Math.toRadians((rng.nextFloat() * 2 - 1) * weapon.spreadDeg.toDouble()).toFloat()
-            val b = Math.toRadians((rng.nextFloat() * 2 - 1) * weapon.spreadDeg.toDouble()).toFloat()
+            val a = Math.toRadians((rng.nextFloat() * 2 - 1) * spread.toDouble()).toFloat()
+            val b = Math.toRadians((rng.nextFloat() * 2 - 1) * spread.toDouble()).toFloat()
             val d = norm(floatArrayOf(fwd[0] + r[0] * a + u[0] * b, fwd[1] + r[1] * a + u[1] * b, fwd[2] + r[2] * a + u[2] * b))
             var best: HitResult? = null
             for (e in enemies) if (e.alive) {
                 val h = rayHit(e, floorY, cam[0], cam[1], cam[2], d[0], d[1], d[2]) ?: continue
                 if (best == null || h.dist < best.dist) best = h
             }
+            // Zone clash: players can be hit too, if closer than the nearest enemy.
+            var pHit: Pair<Int, Pair<Float, Boolean>>? = null
+            if (pvp) {
+                if (shooter != -1 && downTimer < 0f) rayHitPlayer(lastCam[0], lastCam[1], lastCam[2], floorY, cam[0], cam[1], cam[2], d[0], d[1], d[2])
+                    ?.let { pHit = -1 to it }
+                for (r in remotes.values) if (r.id != shooter && r.alive) {
+                    val h = rayHitPlayer(r.x, r.y, r.z, floorY, cam[0], cam[1], cam[2], d[0], d[1], d[2]) ?: continue
+                    if (pHit == null || h.first < pHit!!.second.first) pHit = r.id to h
+                }
+            }
+            val ph = pHit
+            if (ph != null && (best == null || ph.second.first < best.dist)) {
+                val dmg = (baseDmg * (if (ph.second.second) 2 else 1) / 2).toInt()   // PvP does half damage so fights last
+                if (ph.first == -1) hurt(dmg.toFloat()) else outDamage.add(ph.first to dmg)
+                anyHit = true; anyHead = anyHead || ph.second.second
+                return@repeat
+            }
+            if (weapon == WeaponType.LAUNCHER) {
+                // Explodes where it hits an enemy or the floor; everything within 2.5 m takes damage.
+                val t = best?.dist ?: if (d[1] < -0.01f) (floorY - cam[1]) / d[1] else 30f
+                val ix = cam[0] + d[0] * t; val iz = cam[2] + d[2] * t
+                for (e in enemies.toList()) if (e.alive) {
+                    val r = sqrt((e.x - ix) * (e.x - ix) + (e.z - iz) * (e.z - iz))
+                    if (r > 2.5f) continue
+                    e.hp -= (baseDmg * (1f - r / 3.5f)).toInt(); e.hitFlash = 0.2f; anyHit = true
+                    if (e.hp <= 0) kill(e, false, shooter, weapon)
+                }
+                events.add("explosion")
+                return@repeat
+            }
             best?.let { h ->
                 val falloff = if (weapon == WeaponType.SHOTGUN) (1.4f - h.dist * 0.12f).coerceIn(0.3f, 1.4f) else 1f
-                val elite = if (h.enemy.type.elite) perks.eliteDmgMul else 1f
-                val dmg = (weapon.damage * falloff * elite * if (h.head) 2f else 1f).toInt()
+                val elite = if (h.enemy.type.elite && shooter == -1) perks.eliteDmgMul else 1f
+                // Shield bearers block body shots that hit them from the front.
+                val f = h.enemy
+                val shielded = f.type == EnemyType.SHIELD && !h.head && (-sin(f.yaw) * d[0] - cos(f.yaw) * d[2]) < -0.5f
+                val dmg = (baseDmg * falloff * elite * (if (h.head) 2f else 1f) * (if (shielded) 0.15f else 1f)).toInt()
                 h.enemy.hp -= dmg; h.enemy.hitFlash = 0.12f
                 anyHit = true; anyHead = anyHead || h.head
-                if (h.enemy.hp <= 0 && h.enemy.alive) kill(h.enemy, h.head)
+                if (h.enemy.hp <= 0 && h.enemy.alive) kill(h.enemy, h.head, shooter, weapon)
             }
         }
-        if (anyHit) { hitMarker = 0.18f; headMarker = anyHead; events.add(if (anyHead) "head" else "hit") }
+        return anyHit to anyHead
     }
 
-    private fun kill(e: Enemy, head: Boolean) {
+    private fun kill(e: Enemy, head: Boolean, by: Int = -1, w: WeaponType? = null) {
         e.deadFor = 0f; e.telegraph = -1f
+        if (by != -1) { outHits.add(Triple(by, head, e.type.xp + if (head) 5 else 0)); return }
         events.add("kill")
+        if (w != null) weaponKills[w] = (weaponKills[w] ?: 0) + 1
         kills++; if (head) headshots++; if (e.type.elite) eliteKills++
         addXp(e.type.xp + if (head) 5 else 0)
         streak++
@@ -280,6 +378,32 @@ class Game(
     }
 
     private val lastCam = FloatArray(3)
+
+    // ---- multiplayer (host runs enemies; clients send shots and show the host's enemies)
+    var isClient = false
+    var pvp = false
+    val remotes = LinkedHashMap<Int, RemotePlayer>()
+    val outShots = ArrayDeque<FloatArray>()            // client: ox,oy,oz,dx,dy,dz,weapon
+    val outDamage = ArrayList<Pair<Int, Int>>()        // host: player id, damage
+    val outHits = ArrayList<Triple<Int, Boolean, Int>>()  // host: player id, headshot, xp earned (0 = no kill)
+    private var nextEnemyId = 1
+    private val multiplayer get() = isClient || remotes.isNotEmpty()
+
+    /** Host: a shot from a remote player, already in local coordinates. */
+    fun remoteShot(id: Int, o: FloatArray, d: FloatArray, w: WeaponType) {
+        if (floorY.isNaN()) return
+        val (hit, head) = shoot(o, d, w, id)
+        if (hit) outHits.add(Triple(id, head, 0))
+    }
+
+    /** Client: damage the host says we took. */
+    fun takeHit(d: Int) { if (downTimer < 0f) hurt(d.toFloat()) }
+
+    /** Client: the host confirmed our shot (and maybe a kill worth xp). */
+    fun confirmHit(head: Boolean, xpGain: Int) {
+        hitMarker = 0.18f; headMarker = head; events.add(if (head) "head" else "hit")
+        if (xpGain > 0) { kills++; if (head) headshots++; events.add("kill"); addXp(xpGain) }
+    }
 
     private fun nearestEnemy(x: Float, z: Float, range: Float): Enemy? =
         enemies.filter { it.alive }.minByOrNull { (it.x - x) * (it.x - x) + (it.z - z) * (it.z - z) }
@@ -325,7 +449,22 @@ class Game(
             val e = it.next()
             e.hitFlash = max(0f, e.hitFlash - dt)
             if (!e.alive) { e.deadFor += dt; if (e.deadFor > 1.2f) it.remove(); continue }
-            val dx = cam[0] - e.x; val dz = cam[2] - e.z
+            if (e.type == EnemyType.BOSS && e.phase < 2 && e.hp < e.type.hp * (if (e.phase == 0) 0.66f else 0.33f)) {
+                e.phase++; repeat(3) { toSpawn.add(EnemyType.GRUNT) }; spawnTimer = 0f
+                say("The commander calls reinforcements!"); events.add("warn")
+            }
+            // Chase the nearest player (this phone or a remote one); keep the target during a wind-up.
+            if (e.telegraph < 0f) {
+                var bestD = if (downTimer < 0f) (cam[0] - e.x) * (cam[0] - e.x) + (cam[2] - e.z) * (cam[2] - e.z) else Float.MAX_VALUE
+                e.targetId = -1
+                for (r in remotes.values) if (r.alive) {
+                    val d2 = (r.x - e.x) * (r.x - e.x) + (r.z - e.z) * (r.z - e.z)
+                    if (d2 < bestD) { bestD = d2; e.targetId = r.id }
+                }
+            }
+            val tr = remotes[e.targetId]
+            val tx = tr?.x ?: cam[0]; val ty = tr?.y ?: cam[1]; val tz = tr?.z ?: cam[2]
+            val dx = tx - e.x; val dz = tz - e.z
             val dist = sqrt(dx * dx + dz * dz)
             e.yaw = atan2(-dx, -dz)   // face the player (local -z towards camera)
             if (e.rising > 0f) { e.rising -= dt; continue }
@@ -340,18 +479,19 @@ class Game(
                 e.attackTimer -= dt
                 if (e.attackTimer <= 0f && dist < e.type.keepDist + 2.5f) {
                     e.telegraph = 0f
-                    e.dodgeRefX = cam[0]; e.dodgeRefY = cam[1]; e.dodgeRefZ = cam[2]
-                    events.add("warn")
+                    e.dodgeRefX = tx; e.dodgeRefY = ty; e.dodgeRefZ = tz
+                    if (tr == null) events.add("warn")
                 }
             } else {
                 e.telegraph += dt
-                if (e.telegraph >= TELEGRAPH + perks.telegraphBonus) {
+                if (e.telegraph >= e.type.windup + perks.telegraphBonus) {
                     e.telegraph = -1f
                     e.attackTimer = e.type.attackEvery * (0.8f + rng.nextFloat() * 0.4f)
                     // Dodge: step sideways 0.6 m or crouch 0.35 m during the wind-up.
-                    val mx = cam[0] - e.dodgeRefX; val mz = cam[2] - e.dodgeRefZ
-                    val dodged = sqrt(mx * mx + mz * mz) > 0.6f || e.dodgeRefY - cam[1] > 0.35f
-                    if (dodged) say("Dodged!") else {
+                    val mx = tx - e.dodgeRefX; val mz = tz - e.dodgeRefZ
+                    val dodged = sqrt(mx * mx + mz * mz) > 0.6f || e.dodgeRefY - ty > 0.35f
+                    if (tr != null) { if (!dodged) outDamage.add(tr.id to e.type.damage) }
+                    else if (dodged) say("Dodged!") else {
                         hurt(e.type.damage.toFloat())
                         if (e.type == EnemyType.ZOMBIE) {
                             infection = min(100f, infection + 15f)
@@ -369,7 +509,7 @@ class Game(
     }
 
     private fun updateWaves(dt: Float, cam: FloatArray, fwd: FloatArray) {
-        if (toSpawn.isEmpty() && enemies.isEmpty()) {
+        if (toSpawn.isEmpty() && enemies.none { it.alive }) {
             if (waveBreak <= 0f) {
                 if (wave > 0) { addXp(20 * wave); wavesCleared++; save() }
                 if (mode == Mode.ZOMBIES && wave > 0) infection = max(0f, infection - 25f)
@@ -378,7 +518,7 @@ class Game(
                 toSpawn = when (mode) {
                     Mode.ZOMBIES -> zombieRoster(wave)
                     Mode.ZONE -> waveRoster(wave + if (eliteZone) 2 else 0)
-                    Mode.WAVES -> waveRoster(wave)
+                    Mode.WAVES -> if (wave % 10 == 0) listOf(EnemyType.BOSS) + waveRoster(wave / 2) else waveRoster(wave)
                 }.toMutableList()
                 spawnTimer = 0f; waveBreak = 4f
                 say("Wave $wave")
@@ -398,17 +538,19 @@ class Game(
         val heading = atan2(fwd[0], fwd[2])
         val ang = heading + Math.toRadians(((rng.nextFloat() * 2 - 1) * 50f).toDouble()).toFloat()
         val d = 3.5f + rng.nextFloat() * 2.5f
-        enemies.add(Enemy(t, cam[0] + sin(ang) * d, cam[2] + cos(ang) * d).also { it.rising = RISE_SEC })
+        enemies.add(Enemy(t, cam[0] + sin(ang) * d, cam[2] + cos(ang) * d).also { it.id = nextEnemyId++; it.rising = RISE_SEC })
     }
 
     companion object {
         const val TELEGRAPH = 0.9f
         const val RISE_SEC = 1.6f
+        private val ELITES = listOf(EnemyType.HEAVY, EnemyType.SNIPER, EnemyType.SHIELD, EnemyType.DRONE)
         fun waveRoster(wave: Int): List<EnemyType> {
             val n = 2 + wave
             val elites = wave / 3
             val rushers = if (wave >= 2) n / 3 else 0
-            return List(elites) { EnemyType.HEAVY } + List(rushers) { EnemyType.RUSHER } +
+            // Elite mix rotates with the wave: heavies first, then snipers, shields and drones.
+            return List(elites) { ELITES[(wave / 3 + it - 1).coerceAtLeast(0) % ELITES.size] } + List(rushers) { EnemyType.RUSHER } +
                 List(max(0, n - elites - rushers)) { EnemyType.GRUNT }
         }
         fun zombieRoster(wave: Int) = List(3 + wave * 2) { EnemyType.ZOMBIE }

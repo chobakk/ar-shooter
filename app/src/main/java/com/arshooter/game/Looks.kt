@@ -23,7 +23,10 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
     var ready = false; private set
     private var lastWave = 0; private var wasDown = false; private var lastMessage = ""
 
-    private class Look(val mesh: String, val attack: String, val move: String, val tint: FloatArray = ModelRenderer.ONE)
+    private class Look(
+        val mesh: String, val attack: String, val move: String,
+        val tint: FloatArray = ModelRenderer.ONE, val rim: FloatArray = PURPLE,   // rim glow marks elites
+    )
 
     /** Call from onSurfaceCreated; GL objects die with the context, so this reloads every time. */
     fun create() {
@@ -39,12 +42,16 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
         }
     }
 
-    private fun lookFor(e: Enemy): Look = when (e.type) {
+    private fun lookFor(e: Enemy): Look? = when (e.type) {
         // Two kinds of grunt so a wave isn't all the same face.
         EnemyType.GRUNT -> if (System.identityHashCode(e) % 2 == 0) MINION else MAGE
         EnemyType.RUSHER -> ROGUE
         EnemyType.HEAVY -> WARRIOR
         EnemyType.ZOMBIE -> ZOMBIE
+        EnemyType.SNIPER -> SNIPER
+        EnemyType.SHIELD -> GUARD
+        EnemyType.BOSS -> BOSS
+        EnemyType.DRONE -> null   // no flying model yet: drawn as boxes
     }
 
     /** Wave and player-down announcements. */
@@ -61,7 +68,7 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
     /** Draws one enemy as an animated model. Returns false when models are unavailable (caller draws boxes). */
     fun drawEnemy(e: Enemy, floorY: Float, dt: Float, viewProj: FloatArray, cam: FloatArray, fwd: FloatArray, light: Float): Boolean {
         if (!ready) return false
-        val look = lookFor(e)
+        val look = lookFor(e) ?: return false
         val mesh = meshes[look.mesh] ?: return false
         val st = states.getOrPut(e) { AnimState() }
         val first = st.lastX.isNaN()
@@ -89,7 +96,7 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
             }
             e.telegraph >= 0f -> {
                 val atk = c.getValue(look.attack)
-                if (!st.attacking) { st.play(atk, atk.duration / (Game.TELEGRAPH + 0.35f), restart = true); sfx.play("warn", near, pan) }
+                if (!st.attacking) { st.play(atk, atk.duration / (e.type.windup + 0.35f), restart = true); sfx.play("warn", near, pan) }
             }
             st.moveSpeed > 0.08f -> {
                 val clip = c.getValue(look.move)
@@ -119,7 +126,8 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
             e.telegraph >= 0f && (e.telegraph * 10).toInt() % 2 == 0 -> { flash[0] = 1f; flash[1] = 0.12f; flash[2] = 0.08f; flash[3] = 0.4f }
         }
         if (e.type.elite && e.alive) {
-            rim[0] = 0.8f; rim[1] = 0.3f; rim[2] = 1f; rim[3] = 0.9f + 0.5f * kotlin.math.sin(System.nanoTime() / 2e8).toFloat()
+            look.rim.copyInto(rim)
+            rim[3] = 0.9f + 0.5f * kotlin.math.sin(System.nanoTime() / 2e8).toFloat()
         }
         models.draw(mesh, m, viewProj, cam, palette, light, tint, flash, rim)
         return true
@@ -127,7 +135,7 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
 
     /** Height of the model's top in metres above the floor (for the health bar). */
     fun topOf(e: Enemy): Float {
-        val mesh = meshes[lookFor(e).mesh] ?: return e.type.height
+        val mesh = lookFor(e)?.let { meshes[it.mesh] } ?: return e.type.height
         return mesh.data.maxY * e.type.height / REF_HEIGHT
     }
 
@@ -140,7 +148,7 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
      */
     fun drawGun(w: WeaponType, base: FloatArray, proj: FloatArray, light: Float): Float? {
         if (!ready) return null
-        val mesh = meshes[GUN.getValue(w)] ?: return null
+        val mesh = meshes[GUN[w] ?: "gun_rifle"] ?: return null
         // Rear end of the gun sits a little in front of the base point; pistols are held further out.
         val back = if (w == WeaponType.SIDEARM) -0.06f else 0.17f
         val off = back - mesh.data.maxZ
@@ -159,7 +167,15 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
         private val ROGUE = Look("skel_rogue", "slash", "run")
         private val WARRIOR = Look("skel_warrior", "chop", "walk")
         private val ZOMBIE = Look("skel_zombie", "punch", "walk", floatArrayOf(0.6f, 1f, 0.55f, 1f))
-        private val GUN = mapOf(WeaponType.RIFLE to "gun_rifle", WeaponType.SIDEARM to "gun_pistol", WeaponType.SHOTGUN to "gun_shotgun")
+        private val SNIPER = Look("skel_minion", "shoot", "walk", floatArrayOf(0.7f, 0.75f, 0.85f, 1f), floatArrayOf(1f, 0.45f, 0.1f, 0f))
+        private val GUARD = Look("skel_guard", "slash", "walk", ModelRenderer.ONE, floatArrayOf(0.3f, 0.6f, 1f, 0f))
+        private val BOSS = Look("skel_warrior", "chop", "walk", floatArrayOf(1f, 0.8f, 0.75f, 1f), floatArrayOf(1f, 0.1f, 0.05f, 0f))
+        private val PURPLE = floatArrayOf(0.8f, 0.3f, 1f, 0f)
+        private val GUN = mapOf(
+            WeaponType.RIFLE to "gun_rifle", WeaponType.SIDEARM to "gun_pistol", WeaponType.SHOTGUN to "gun_shotgun",
+            WeaponType.SMG to "gun_smg", WeaponType.MARKSMAN to "gun_marksman", WeaponType.SNIPER to "gun_sniper",
+            WeaponType.LMG to "gun_lmg", WeaponType.LAUNCHER to "gun_launcher",
+        )
         private val ZERO = FloatArray(3)
     }
 }

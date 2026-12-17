@@ -68,10 +68,15 @@ class MainActivity : Activity() {
         profile = Profile(this)
         val mode = Mode.valueOf(intent.getStringExtra("mode") ?: Mode.WAVES.name)
         zoneId = intent.getStringExtra("zone")
-        game = Game(profile, mode = mode, eliteZone = intent.getBooleanExtra("elite", false), perks = profile.perks())
+        game = Game(profile, mode = mode, eliteZone = intent.getBooleanExtra("elite", false), perks = profile.perks(), attachments = profile.loadout())
         hpBar.max = game.maxHp.toInt()
+
         sfx = Sfx(this)
         renderer = GameRenderer(this, game, sfx)
+        if (Net.role != Net.Role.NONE) {
+            game.isClient = Net.role == Net.Role.CLIENT; game.pvp = Net.pvp
+            renderer.mp = MpLink(game, android.os.Build.MODEL.replace(' ', '_'))
+        }
 
         glView = findViewById(R.id.glView)
         glView.preserveEGLContextOnPause = true
@@ -156,6 +161,7 @@ class MainActivity : Activity() {
         profile.addStat(Stat.KILLS, game.kills); profile.addStat(Stat.HEADSHOTS, game.headshots)
         profile.addStat(Stat.ELITES, game.eliteKills); profile.addStat(Stat.WAVES, game.wavesCleared)
         game.kills = 0; game.headshots = 0; game.eliteKills = 0; game.wavesCleared = 0
+        profile.addWeaponKills(game.weaponKills); game.weaponKills.clear()
     }
 
     override fun onDestroy() {

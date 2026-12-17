@@ -42,6 +42,8 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     /** True while the guided floor calibration is showing; the game is paused meanwhile. */
     @Volatile var calibrating = true
     @Volatile var skipRequested = false
+    /** Set when this fight is part of a multiplayer game. */
+    var mp: MpLink? = null
     private var floorArea = 0f
     private var lostSince = 0L
     private var hasView = false
@@ -111,7 +113,12 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             // Skip = guess the floor from typical phone height; a real plane still replaces it later.
             if (skipRequested) { skipRequested = false; if (game.floorY.isNaN()) game.floorY = cam[1] - 1.35f; calibrating = false }
 
-            if (!calibrating) game.update(dt, cam, fwd, triggerDown, pressCount)
+            if (!calibrating) {
+                // Multiplayer: the pose where START was tapped lines this phone up with the others.
+                mp?.let { if (it.align == null) it.align = Align.from(cam, fwd) }
+                game.update(dt, cam, fwd, triggerDown, pressCount)
+                mp?.step(dt, cam)
+            }
             cam.copyInto(lastCam); fwd.copyInto(lastFwd)
 
             camera.getProjectionMatrix(proj, 0, 0.05f, 100f)
@@ -137,6 +144,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             }
             looks.prune(game.enemies)
             drawStreakProps(light)
+            drawPlayers(light)
             if (game.downTimer < 0f && !calibrating) drawGun(light)
         }
 
@@ -144,7 +152,13 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             val ev = game.events.removeFirst()
             when {
                 ev == "warn" && looks.ready -> {}   // played from the attacker's position by Looks
-                ev == "shot" && game.weapon == WeaponType.SIDEARM -> sfx.play("pistol")
+                ev == "shot" -> sfx.play(when (game.weapon) {
+                    WeaponType.SIDEARM, WeaponType.SMG -> "pistol"
+                    WeaponType.MARKSMAN, WeaponType.SNIPER -> "sniper"
+                    WeaponType.LMG -> "lmg"
+                    WeaponType.LAUNCHER -> "launcher"
+                    else -> "rifle"
+                })
                 else -> sfx.play(ev)
             }
             when (ev) { "shot", "shotgun" -> activity.buzz(15); "hurt" -> activity.buzz(120); "levelup" -> activity.buzz(60) }
@@ -157,13 +171,14 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             lastHud = now
             val w = game.weapon
             activity.showHud(Hud(
-                hp = game.hp.toInt(), ammo = game.ammo.getValue(w), mag = w.mag, weapon = w.label, reloading = game.reloadLeft > 0f,
+                hp = game.hp.toInt(), ammo = game.ammo.getValue(w), mag = game.magOf(w), weapon = w.label, reloading = game.reloadLeft > 0f,
                 level = game.level, xp = game.xp, xpNext = Progression.xpToNext(game.level), wave = game.wave,
                 message = if (game.messageTime > 0f) game.message else "",
                 hitMarker = game.hitMarker > 0f, head = game.headMarker, hurt = game.hurtFlash,
                 left = left, right = right, warnLeft = warnL, warnRight = warnR, hint = if (calibrating) "" else hint, down = game.downTimer >= 0f,
                 calibrating = calibrating,
                 calibStep = when {
+                    mp != null && floorArea >= FLOOR_TARGET_AREA -> "Step 3 of 3\nFloor found! Stand at the same spot as the other players, face the same way, then tap START."
                     !tracking && !briefLoss -> "Step 1 of 3\nHold the phone up and move it slowly so it can see the room.\n$hint"
                     floorArea == 0f -> "Step 1 of 3\nPoint the phone at the floor, about two steps in front of you."
                     floorArea < FLOOR_TARGET_AREA -> "Step 2 of 3\nSlowly sweep the phone left and right over the floor until the blue area is big."
@@ -190,6 +205,19 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             out[i * 2] = dx * -fz + dz * fx; out[i * 2 + 1] = dx * fx + dz * fz
         }
         return out
+    }
+
+    /** Other players in a multiplayer game, as simple blue figures. */
+    private fun drawPlayers(light: Float) {
+        if (game.floorY.isNaN()) return
+        for (r in game.remotes.values) {
+            val h = (r.y - game.floorY).coerceIn(0.8f, 2.2f)
+            val (cr, cg, cb) = if (r.alive) Triple(0.2f, 0.55f, 1f) else Triple(0.4f, 0.4f, 0.4f)
+            Matrix.setIdentityM(m, 0); Matrix.translateM(m, 0, r.x, game.floorY + (h - 0.2f) / 2, r.z); Matrix.scaleM(m, 0, 0.4f, h - 0.2f, 0.3f)
+            boxes.draw(m, viewProj, cr, cg, cb, 1f, light)
+            Matrix.setIdentityM(m, 0); Matrix.translateM(m, 0, r.x, game.floorY + h, r.z); Matrix.scaleM(m, 0, 0.22f, 0.22f, 0.22f)
+            boxes.draw(m, viewProj, cr * 1.2f, cg * 1.2f, cb, 1f, light)
+        }
     }
 
     /** Sentry turret where it was called in, and an attack drone circling overhead. */
@@ -235,13 +263,13 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
         Matrix.rotateM(base, 0, 6f, 0f, 1f, 0f)                         // angle the barrel toward the crosshair
         Matrix.rotateM(base, 0, game.recoil * 4f + reload * 35f, 1f, 0f, 0f)
         val modelTip = looks.drawGun(w, base, proj, light)
-        if (modelTip == null) for (p in GUNS.getValue(w)) {
+        if (modelTip == null) for (p in (GUNS[w] ?: GUNS.getValue(WeaponType.RIFLE))) {
             System.arraycopy(base, 0, m, 0, 16)
             Matrix.translateM(m, 0, p[0], p[1], p[2]); Matrix.scaleM(m, 0, p[3], p[4], p[5])
             boxes.draw(m, proj, p[6], p[6], p[6] * 1.05f, 1f, light)
         }
         if (game.recoil > 0.6f) {                                            // muzzle flash: a bright core and a spiky star
-            val tip = modelTip ?: GUNS.getValue(w).minOf { it[2] - it[5] / 2 }
+            val tip = modelTip ?: (GUNS[w] ?: GUNS.getValue(WeaponType.RIFLE)).minOf { it[2] - it[5] / 2 }
             val y = if (modelTip != null) -0.025f else 0.01f
             val size = if (w == WeaponType.SHOTGUN) 1.5f else 1f
             GLES20.glDepthMask(false)
@@ -273,6 +301,10 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             EnemyType.RUSHER -> Triple(0.85f, 0.45f, 0.15f)
             EnemyType.HEAVY -> Triple(0.42f, 0.2f, 0.6f)
             EnemyType.ZOMBIE -> Triple(0.35f, 0.55f, 0.3f)
+            EnemyType.SNIPER -> Triple(0.25f, 0.3f, 0.25f)
+            EnemyType.SHIELD -> Triple(0.55f, 0.55f, 0.6f)
+            EnemyType.DRONE -> Triple(0.2f, 0.2f, 0.25f)
+            EnemyType.BOSS -> Triple(0.6f, 0.1f, 0.1f)
         }
         val blink = e.telegraph >= 0f && (e.telegraph * 10).toInt() % 2 == 0
         for (p in e.parts) {

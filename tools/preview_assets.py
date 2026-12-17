@@ -85,9 +85,9 @@ if __name__ == "__main__":
         rows.append(row)
     guns = [read_mesh(g) for g in sorted(glob.glob(f"{d}/gun_*.mesh"))]
     W = 220
-    sheet = Image.new("RGB", (W * 8, W * (len(rows) + 1)), "white")
+    sheet = Image.new("RGB", (W * 8, W * (len(rows) + 2)), "white")
     for r, row in enumerate(rows):
         for c, im in enumerate(row): sheet.paste(im, (c * W, r * W))
     for c, g in enumerate(guns):
-        sheet.paste(draw(g, g["pos"], yaw=80, pitch=5, fit=0.8), (c * W, len(rows) * W))
+        sheet.paste(draw(g, g["pos"], yaw=80, pitch=5, fit=1.0), ((c % 8) * W, (len(rows) + c // 8) * W))
     sheet.save(sys.argv[2]); print("saved", sys.argv[2])

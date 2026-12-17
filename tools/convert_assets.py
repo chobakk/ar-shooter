@@ -270,6 +270,7 @@ def main(src, dst):
     character(ch("Rogue"), f"{dst}/skel_rogue.mesh", joints, [(prop("Blade"), "handslot.r"), (prop("Blade"), "handslot.l")], scale=SCALE)
     character(ch("Warrior"), f"{dst}/skel_warrior.mesh", joints, [(prop("Axe"), "handslot.r"), (prop("Shield_Large_A"), "handslot.l")], scale=SCALE)
     character(ch("Mage"), f"{dst}/skel_mage.mesh", joints, [(prop("Staff"), "handslot.r")], scale=SCALE)
+    character(ch("Rogue"), f"{dst}/skel_guard.mesh", joints, [(prop("Blade"), "handslot.r"), (prop("Shield_Large_B"), "handslot.l")], scale=SCALE)
     character(minion, f"{dst}/skel_zombie.mesh", joints, [], scale=SCALE)   # bare-handed; the game tints it green
     anims(minion, f"{dst}/skeleton.anim", joints, {
         "idle": ("Idle_Combat", 15, True),
@@ -288,6 +289,11 @@ def main(src, dst):
     gun(Gltf(f"{q}/q-guns50-assaultrifle2-1.glb"), f"{dst}/gun_rifle.mesh", 0.62, 0.22)
     gun(Gltf(f"{q}/q-guns50-pistol-1.glb"), f"{dst}/gun_pistol.mesh", 0.19, 0.22)
     gun(Gltf(f"{q}/q-guns50-shotgun-shortstock.glb"), f"{dst}/gun_shotgun.mesh", 0.66, 0.22)
+    gun(Gltf(f"{q}/q-guns50-submachinegun-2.glb"), f"{dst}/gun_smg.mesh", 0.48, 0.22)
+    gun(Gltf(f"{q}/q-guns50-assaultrifle-4.glb"), f"{dst}/gun_marksman.mesh", 0.75, 0.22)
+    gun(Gltf(f"{q}/q-guns50-sniperrifle-1.glb"), f"{dst}/gun_sniper.mesh", 0.95, 0.22)
+    gun(Gltf(f"{q}/q-guns50-assaultrifle2-4.glb"), f"{dst}/gun_lmg.mesh", 0.8, 0.22)
+    gun(Gltf(f"{q}/k-weapon-rocketlauncher.glb"), f"{dst}/gun_launcher.mesh", 0.9, 0.0)   # Kenney Weapon Pack
 
 
 if __name__ == "__main__":
