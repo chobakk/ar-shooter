@@ -81,6 +81,7 @@ class MenuActivity : Activity() {
         root.addView(button("Zombie infection") { startFight(Mode.ZOMBIES) })
         root.addView(button("Multiplayer: play with phones nearby") { startActivity(Intent(this, LobbyActivity::class.java)) })
         val pts = profile.pointsLeft()
+        root.addView(button("Loadout: weapons and attachments") { loadout() })
         root.addView(button("Skills" + if (pts > 0) "  ($pts point${if (pts > 1) "s" else ""} to spend)" else "") { skills() })
 
         root.addView(label("Today's missions", 22f, true).apply { setPadding(0, dp(28), 0, dp(4)) })
@@ -95,6 +96,36 @@ class MenuActivity : Activity() {
             root.addView(row)
         }
         root.addView(label("New missions every day. They count in every mode.", 13f).apply { alpha = 0.7f })
+    }
+
+    private fun loadout() {
+        val col = column()
+        val dlg = AlertDialog.Builder(this).setTitle("Loadout").setView(ScrollView(this).apply { addView(col) })
+            .setPositiveButton("Done", null).create()
+        fun fill() {
+            col.removeAllViews()
+            col.addView(label("Kills with a weapon unlock its attachments. Tap a weapon to change its attachment.", 14f).apply { setTextColor(Color.DKGRAY) })
+            for (w in WeaponType.values()) {
+                if (w.unlockLevel > profile.level) {
+                    col.addView(label("${w.label}: unlocks at level ${w.unlockLevel}", 15f).apply { setTextColor(Color.GRAY); setPadding(0, dp(10), 0, 0) })
+                    continue
+                }
+                val have = profile.unlockedAttachments(w); val eq = profile.equipped(w)
+                val next = Attachment.values().firstOrNull { it !in have }
+                col.addView(label("${w.label}  ·  ${profile.weaponKills(w)} kills\n" +
+                    "Attachment: ${eq?.let { "${it.label} (${it.desc})" } ?: "none"}" +
+                    (next?.let { "\nNext: ${it.label} at ${it.kills} kills" } ?: ""), 15f).apply {
+                    setTextColor(Color.BLACK); setPadding(0, dp(10), 0, dp(4))
+                    setOnClickListener {
+                        // Cycle: none -> each unlocked attachment -> none
+                        val opts = listOf<Attachment?>(null) + have
+                        profile.equip(w, opts[(opts.indexOf(eq) + 1) % opts.size]); fill()
+                    }
+                })
+            }
+        }
+        fill()
+        dlg.show()
     }
 
     private fun skills() {

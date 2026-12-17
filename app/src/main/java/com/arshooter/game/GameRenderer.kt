@@ -155,7 +155,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             lastHud = now
             val w = game.weapon
             activity.showHud(Hud(
-                hp = game.hp.toInt(), ammo = game.ammo.getValue(w), mag = w.mag, weapon = w.label, reloading = game.reloadLeft > 0f,
+                hp = game.hp.toInt(), ammo = game.ammo.getValue(w), mag = game.magOf(w), weapon = w.label, reloading = game.reloadLeft > 0f,
                 level = game.level, xp = game.xp, xpNext = Progression.xpToNext(game.level), wave = game.wave,
                 message = if (game.messageTime > 0f) game.message else "",
                 hitMarker = game.hitMarker > 0f, head = game.headMarker, hurt = game.hurtFlash,
@@ -243,13 +243,13 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
         Matrix.translateM(base, 0, 0.12f, -0.11f - game.swapLeft * 0.4f - reload * 0.05f, -0.26f + game.recoil * 0.025f)
         Matrix.rotateM(base, 0, 6f, 0f, 1f, 0f)                         // angle the barrel toward the crosshair
         Matrix.rotateM(base, 0, game.recoil * 4f + reload * 35f, 1f, 0f, 0f)
-        for (p in GUNS.getValue(w)) {
+        for (p in (GUNS[w] ?: GUNS.getValue(WeaponType.RIFLE))) {
             System.arraycopy(base, 0, m, 0, 16)
             Matrix.translateM(m, 0, p[0], p[1], p[2]); Matrix.scaleM(m, 0, p[3], p[4], p[5])
             boxes.draw(m, proj, p[6], p[6], p[6] * 1.05f, 1f, light)
         }
         if (game.recoil > 0.6f) {                                            // muzzle flash
-            val tip = GUNS.getValue(w).minOf { it[2] - it[5] / 2 }
+            val tip = (GUNS[w] ?: GUNS.getValue(WeaponType.RIFLE)).minOf { it[2] - it[5] / 2 }
             System.arraycopy(base, 0, m, 0, 16)
             Matrix.translateM(m, 0, 0f, 0.01f, tip - 0.02f); Matrix.scaleM(m, 0, 0.05f, 0.05f, 0.04f)
             boxes.draw(m, proj, 1f, 0.85f, 0.3f, 0.9f, 1.6f)
@@ -270,6 +270,10 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             EnemyType.RUSHER -> Triple(0.85f, 0.45f, 0.15f)
             EnemyType.HEAVY -> Triple(0.42f, 0.2f, 0.6f)
             EnemyType.ZOMBIE -> Triple(0.35f, 0.55f, 0.3f)
+            EnemyType.SNIPER -> Triple(0.25f, 0.3f, 0.25f)
+            EnemyType.SHIELD -> Triple(0.55f, 0.55f, 0.6f)
+            EnemyType.DRONE -> Triple(0.2f, 0.2f, 0.25f)
+            EnemyType.BOSS -> Triple(0.6f, 0.1f, 0.1f)
         }
         val blink = e.telegraph >= 0f && (e.telegraph * 10).toInt() % 2 == 0
         for (p in e.parts) {

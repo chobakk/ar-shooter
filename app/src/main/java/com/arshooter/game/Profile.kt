@@ -21,6 +21,15 @@ class Profile(ctx: Context) : SaveStore {
     }
     fun perks() = Skill.perks(Skill.values().associateWith { rank(it) })
 
+    // ---- weapon mastery: kills per weapon unlock attachments; one equipped per weapon
+    fun weaponKills(w: WeaponType) = p.getInt("wk_${w.name}", 0)
+    fun addWeaponKills(m: Map<WeaponType, Int>) { val e = p.edit(); m.forEach { (w, n) -> e.putInt("wk_${w.name}", weaponKills(w) + n) }; e.apply() }
+    fun unlockedAttachments(w: WeaponType) = Attachment.values().filter { weaponKills(w) >= it.kills }
+    fun equipped(w: WeaponType) = p.getString("att_${w.name}", null)?.let { n -> Attachment.values().firstOrNull { it.name == n } }
+        ?.takeIf { it in unlockedAttachments(w) }
+    fun equip(w: WeaponType, a: Attachment?) { p.edit().putString("att_${w.name}", a?.name).apply() }
+    fun loadout() = WeaponType.values().mapNotNull { w -> equipped(w)?.let { w to it } }.toMap()
+
     // ---- daily missions (stats are counted per day)
     fun today() = System.currentTimeMillis() / 86_400_000L
     fun stat(s: Stat) = p.getInt("d${today()}_${s.name}", 0)
