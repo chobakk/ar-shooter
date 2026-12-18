@@ -37,7 +37,7 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
             for (f in ctx.assets.list("models").orEmpty().filter { it.endsWith(".mesh") })
                 meshes[f.removeSuffix(".mesh")] = models.upload(MeshData(ctx.assets.open("models/$f").use { it.readBytes() }))
             ready = true
-        } catch (e: Exception) {
+        } catch (e: Throwable) {   // incl. OutOfMemoryError: never let art loading end the fight
             android.util.Log.e("Looks", "3D models failed to load, falling back to boxes", e)
         }
     }
@@ -66,8 +66,16 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
     }
 
     /** Draws one enemy as an animated model. Returns false when models are unavailable (caller draws boxes). */
-    fun drawEnemy(e: Enemy, floorY: Float, dt: Float, viewProj: FloatArray, cam: FloatArray, fwd: FloatArray, light: Float): Boolean {
-        if (!ready) return false
+    fun drawEnemy(e: Enemy, floorY: Float, dt: Float, viewProj: FloatArray, cam: FloatArray, fwd: FloatArray, light: Float): Boolean =
+        ready && try { enemy(e, floorY, dt, viewProj, cam, fwd, light) } catch (x: Throwable) { off(x); false }
+
+    fun drawGun(w: WeaponType, base: FloatArray, proj: FloatArray, light: Float): Float? =
+        if (!ready) null else try { gun(w, base, proj, light) } catch (x: Throwable) { off(x); null }
+
+    /** A bug in the 3D path must not end the fight: log it and fall back to boxes. */
+    private fun off(x: Throwable) { ready = false; android.util.Log.e("Looks", "3D drawing failed, using boxes", x) }
+
+    private fun enemy(e: Enemy, floorY: Float, dt: Float, viewProj: FloatArray, cam: FloatArray, fwd: FloatArray, light: Float): Boolean {
         val look = lookFor(e) ?: return false
         val mesh = meshes[look.mesh] ?: return false
         val st = states.getOrPut(e) { AnimState() }
@@ -146,8 +154,7 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
      * First-person gun in camera space (base = the gun's hold transform). Returns the muzzle z in base space
      * for the flash, or null when the model is missing.
      */
-    fun drawGun(w: WeaponType, base: FloatArray, proj: FloatArray, light: Float): Float? {
-        if (!ready) return null
+    private fun gun(w: WeaponType, base: FloatArray, proj: FloatArray, light: Float): Float? {
         val mesh = meshes[GUN[w] ?: "gun_rifle"] ?: return null
         // Rear end of the gun sits a little in front of the base point; pistols are held further out.
         val back = if (w == WeaponType.SIDEARM) -0.06f else 0.17f

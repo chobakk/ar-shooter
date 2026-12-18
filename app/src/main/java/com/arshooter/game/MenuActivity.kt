@@ -51,6 +51,7 @@ class MenuActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         profile = Profile(this)
         root = column().apply { setPadding(dp(20), dp(36), dp(20), dp(32)) }
         setContentView(android.widget.FrameLayout(this).apply {
@@ -58,6 +59,7 @@ class MenuActivity : Activity() {
             addView(ScrollView(this@MenuActivity).apply { isVerticalScrollBarEnabled = false; addView(root) })
         })
         Updater.check(this)
+        CrashLog.showIfAny(this)
         if (!profile.awareOk) {
             AlertDialog.Builder(this)
                 .setTitle("Stay aware of your surroundings")
