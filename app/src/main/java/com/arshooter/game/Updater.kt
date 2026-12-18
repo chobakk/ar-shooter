@@ -24,14 +24,16 @@ object Updater {
     private const val REPO = "chobakk/ar-shooter"
     const val ACTION_STATUS = "com.arshooter.game.INSTALL_STATUS"
 
-    fun check(activity: Activity) = thread(isDaemon = true) {
+    /** manual = the user pressed "Check for updates": also say when there is nothing new or no connection. */
+    fun check(activity: Activity, manual: Boolean = false) = thread(isDaemon = true) {
+        fun say(msg: String) { if (manual) activity.runOnUiThread { Toast.makeText(activity, msg, Toast.LENGTH_LONG).show() } }
         try {
             val json = JSONObject(get("https://api.github.com/repos/$REPO/releases/latest").bufferedReader().readText())
             val latest = json.getString("tag_name").removePrefix("build-").toIntOrNull() ?: return@thread
-            if (latest <= currentVersion(activity)) return@thread
+            if (latest <= currentVersion(activity)) return@thread say("You have the latest version (0.1.${currentVersion(activity)}).")
             val assets = json.getJSONArray("assets")
             val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
-                .firstOrNull { it.getString("name").endsWith(".apk") } ?: return@thread
+                .firstOrNull { it.getString("name").endsWith(".apk") } ?: return@thread say("The new version is still being built. Try again in a few minutes.")
             val apkUrl = apk.getString("browser_download_url"); val size = apk.optLong("size", -1)
             activity.runOnUiThread {
                 if (activity.isFinishing) return@runOnUiThread
@@ -44,6 +46,7 @@ object Updater {
             }
         } catch (_: Exception) {
             // Offline or GitHub unreachable: the game works without updates.
+            say("Couldn't reach the update server. Check your internet and try again.")
         }
     }
 
@@ -97,7 +100,7 @@ object Updater {
         }
     }
 
-    private fun currentVersion(activity: Activity): Long =
+    fun currentVersion(activity: Activity): Long =
         activity.packageManager.getPackageInfo(activity.packageName, 0).longVersionCode
 
     private fun get(url: String) = (URL(url).openConnection() as HttpURLConnection).run {

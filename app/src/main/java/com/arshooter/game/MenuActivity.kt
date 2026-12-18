@@ -83,6 +83,7 @@ class MenuActivity : Activity() {
         val pts = profile.pointsLeft()
         root.addView(button("Loadout: weapons and attachments") { loadout() })
         root.addView(button("Skills" + if (pts > 0) "  ($pts point${if (pts > 1) "s" else ""} to spend)" else "") { skills() })
+        root.addView(button("About and updates") { about() })
 
         root.addView(label("Today's missions", 22f, true).apply { setPadding(0, dp(28), 0, dp(4)) })
         Daily.missions(profile.today()).forEachIndexed { i, m ->
@@ -96,6 +97,18 @@ class MenuActivity : Activity() {
             root.addView(row)
         }
         root.addView(label("New missions every day. They count in every mode.", 13f).apply { alpha = 0.7f })
+    }
+
+    private fun about() {
+        val col = column()
+        col.addView(label("AR Shooter", 22f, true).apply { setTextColor(Color.BLACK) })
+        col.addView(label("Version 0.1.${Updater.currentVersion(this)}\n\n" +
+            "An augmented reality shooter: enemies appear on your real floor and you fight them by moving around.\n\n" +
+            "Built with Claude.\nPlay safely and stay aware of your surroundings.", 15f).apply { setTextColor(Color.DKGRAY); setPadding(0, dp(8), 0, dp(8)) })
+        col.addView(label("Updates", 18f, true).apply { setTextColor(Color.BLACK); setPadding(0, dp(12), 0, 0) })
+        col.addView(label("The app checks for a new version each time it opens. Tap below to check now. You'll see a progress bar while it downloads.", 14f).apply { setTextColor(Color.DKGRAY) })
+        col.addView(button("Check for updates") { Toast.makeText(this, "Checking...", Toast.LENGTH_SHORT).show(); Updater.check(this, manual = true) })
+        AlertDialog.Builder(this).setTitle("About").setView(ScrollView(this).apply { addView(col) }).setPositiveButton("Close", null).show()
     }
 
     private fun loadout() {
