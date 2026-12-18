@@ -16,10 +16,10 @@ class GameTest {
     @Test fun rayHitsBodyAndHeadAndMisses() {
         val e = Enemy(EnemyType.GRUNT, 0f, -3f)
         e.yaw = 0f
-        assertNotNull(rayHit(e, 0f, 0f, 1.15f, 0f, 0f, 0f, -1f))                  // torso
+        assertTrue(!rayHit(e, 0f, 0f, 0.7f, 0f, 0f, 0f, -1f)!!.head)               // torso
         assertTrue(rayHit(e, 0f, 0f, 1.58f, 0f, 0f, 0f, -1f)!!.head)               // head
-        assertNull(rayHit(e, 0f, 1f, 1.15f, 0f, 0f, 0f, -1f))                      // 1 m to the side
-        assertNull(rayHit(e, 0f, 0f, 1.15f, 0f, 0f, 0f, 1f))                       // shooting away
+        assertNull(rayHit(e, 0f, 1f, 0.7f, 0f, 0f, 0f, -1f))                       // 1 m to the side
+        assertNull(rayHit(e, 0f, 0f, 0.7f, 0f, 0f, 0f, 1f))                        // shooting away
     }
 
     @Test fun rayHitsRotatedEnemy() {

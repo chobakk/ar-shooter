@@ -22,3 +22,13 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: AR Shooter 0.1.${{ github.run_number }}
           files: "ArShooter-*.apk"
+      # Branch builds become pre-releases so they can be tried before merging. The in-app updater reads
+      # releases/latest, which skips pre-releases, so players are never offered these.
+      - name: Publish a branch preview
+        if: github.ref != 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: preview-${{ github.run_number }}
+          name: Preview 0.1.${{ github.run_number }} (${{ github.ref_name }})
+          prerelease: true
+          files: "ArShooter-*.apk"

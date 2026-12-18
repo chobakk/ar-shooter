@@ -32,6 +32,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
 
     private val bg = BackgroundRenderer()
     private val boxes = BoxRenderer()
+    private val looks = Looks(activity, sfx)
     private var width = 1; private var height = 1
     private var geometryDirty = true
     private var lastRotation = -1
@@ -55,7 +56,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
-        bg.create(); boxes.create()
+        bg.create(); boxes.create(); looks.create()
         textureSession = null
     }
 
@@ -129,8 +130,10 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             boxes.begin()
             if (calibrating) drawPlanes(s, best)
             val halfTan = 1f / proj[0]
+            val animDt = if (tracking && !calibrating) dt else 0f   // enemies freeze while the game is paused
             for (e in game.enemies) {
-                drawEnemy(e, light)
+                if (looks.drawEnemy(e, game.floorY, animDt, viewProj, lastCam, lastFwd, light)) drawBars(e, looks.topOf(e) + 0.12f)
+                else drawEnemy(e, light)
                 if (!e.alive) continue
                 world[0] = e.x; world[1] = game.floorY + 1f; world[2] = e.z; world[3] = 1f
                 Matrix.multiplyMV(eye, 0, view, 0, world, 0)
@@ -139,6 +142,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                     if (eye[0] < 0) { left = true; if (e.telegraph >= 0) warnL = true } else { right = true; if (e.telegraph >= 0) warnR = true }
                 }
             }
+            looks.prune(game.enemies)
             drawStreakProps(light)
             drawPlayers(light)
             if (game.downTimer < 0f && !calibrating) drawGun(light)
@@ -146,9 +150,21 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
 
         while (game.events.isNotEmpty()) {
             val ev = game.events.removeFirst()
-            sfx.play(ev)
+            when {
+                ev == "warn" && looks.ready -> {}   // played from the attacker's position by Looks
+                ev == "shot" -> sfx.play(when (game.weapon) {
+                    WeaponType.SIDEARM, WeaponType.SMG -> "pistol"
+                    WeaponType.MARKSMAN, WeaponType.SNIPER -> "sniper"
+                    WeaponType.LMG -> "lmg"
+                    WeaponType.LAUNCHER -> "launcher"
+                    else -> "rifle"
+                })
+                else -> sfx.play(ev)
+            }
             when (ev) { "shot", "shotgun" -> activity.buzz(15); "hurt" -> activity.buzz(120); "levelup" -> activity.buzz(60) }
         }
+
+        looks.announce(game)
 
         val now = System.nanoTime()
         if (now - lastHud > 33_000_000L) {
@@ -240,19 +256,34 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
         Matrix.setIdentityM(base, 0)
         val w = game.weapon
         val reload = if (game.reloadLeft > 0f) kotlin.math.sin(Math.PI * game.reloadLeft / w.reloadSec).toFloat() else 0f
-        Matrix.translateM(base, 0, 0.12f, -0.11f - game.swapLeft * 0.4f - reload * 0.05f, -0.26f + game.recoil * 0.025f)
+        // Hold point from the camera's field of view, so the gun sits in the lower right on any phone:
+        // 40 cm ahead it is 40% right of centre and halfway down.
+        val holdX = 0.16f / proj[0]; val holdY = -0.2f / proj[5]
+        Matrix.translateM(base, 0, holdX, holdY - game.swapLeft * 0.4f - reload * 0.05f, -0.26f + game.recoil * 0.025f)
         Matrix.rotateM(base, 0, 6f, 0f, 1f, 0f)                         // angle the barrel toward the crosshair
         Matrix.rotateM(base, 0, game.recoil * 4f + reload * 35f, 1f, 0f, 0f)
-        for (p in (GUNS[w] ?: GUNS.getValue(WeaponType.RIFLE))) {
+        val modelTip = looks.drawGun(w, base, proj, light)
+        if (modelTip == null) for (p in (GUNS[w] ?: GUNS.getValue(WeaponType.RIFLE))) {
             System.arraycopy(base, 0, m, 0, 16)
             Matrix.translateM(m, 0, p[0], p[1], p[2]); Matrix.scaleM(m, 0, p[3], p[4], p[5])
             boxes.draw(m, proj, p[6], p[6], p[6] * 1.05f, 1f, light)
         }
-        if (game.recoil > 0.6f) {                                            // muzzle flash
-            val tip = (GUNS[w] ?: GUNS.getValue(WeaponType.RIFLE)).minOf { it[2] - it[5] / 2 }
+        if (game.recoil > 0.6f) {                                            // muzzle flash: a bright core and a spiky star
+            val tip = modelTip ?: (GUNS[w] ?: GUNS.getValue(WeaponType.RIFLE)).minOf { it[2] - it[5] / 2 }
+            val y = if (modelTip != null) -0.025f else 0.01f
+            val size = if (w == WeaponType.SHOTGUN) 1.5f else 1f
+            GLES20.glDepthMask(false)
             System.arraycopy(base, 0, m, 0, 16)
-            Matrix.translateM(m, 0, 0f, 0.01f, tip - 0.02f); Matrix.scaleM(m, 0, 0.05f, 0.05f, 0.04f)
-            boxes.draw(m, proj, 1f, 0.85f, 0.3f, 0.9f, 1.6f)
+            Matrix.translateM(m, 0, 0f, y, tip - 0.03f); Matrix.scaleM(m, 0, 0.045f * size, 0.045f * size, 0.06f * size)
+            boxes.draw(m, proj, 1f, 0.95f, 0.6f, 0.95f, 1.8f)
+            val spin = (game.recoil * 977f) % 90f
+            for (k in 0..1) {
+                System.arraycopy(base, 0, m, 0, 16)
+                Matrix.translateM(m, 0, 0f, y, tip - 0.05f); Matrix.rotateM(m, 0, spin + k * 45f, 0f, 0f, 1f)
+                Matrix.scaleM(m, 0, 0.16f * size, 0.018f, 0.02f)
+                boxes.draw(m, proj, 1f, 0.7f, 0.2f, 0.75f, 1.8f)
+            }
+            GLES20.glDepthMask(true)
         }
     }
 
@@ -289,7 +320,6 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             }
         }
         if (!e.alive) return
-        val top = e.type.height + 0.2f
         if (e.type.elite) {
             // Glowing outline for elites.
             GLES20.glDepthMask(false)
@@ -300,13 +330,20 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             boxes.draw(m, viewProj, 0.8f, 0.3f, 1f, pulse, 1.5f)
             GLES20.glDepthMask(true)
         }
-        if (e.hp < e.type.hp) {
-            val frac = e.hp.toFloat() / e.type.hp
-            System.arraycopy(base, 0, m, 0, 16)
-            Matrix.translateM(m, 0, -0.3f + 0.3f * frac, top, 0f)
-            Matrix.scaleM(m, 0, 0.6f * frac, 0.06f, 0.02f)
-            boxes.draw(m, viewProj, 1f - frac, frac, 0.1f, 1f, 1.2f)
-        }
+        drawBars(e, e.type.height + 0.2f)
+    }
+
+    /** Health bar over a hurt enemy. */
+    private fun drawBars(e: Enemy, top: Float) {
+        if (!e.alive || e.hp >= e.type.hp) return
+        Matrix.setIdentityM(base, 0)
+        Matrix.translateM(base, 0, e.x, game.floorY, e.z)
+        Matrix.rotateM(base, 0, Math.toDegrees(e.yaw.toDouble()).toFloat(), 0f, 1f, 0f)
+        val frac = e.hp.toFloat() / e.type.hp
+        System.arraycopy(base, 0, m, 0, 16)
+        Matrix.translateM(m, 0, -0.3f + 0.3f * frac, top, 0f)
+        Matrix.scaleM(m, 0, 0.6f * frac, 0.06f, 0.02f)
+        boxes.draw(m, viewProj, 1f - frac, frac, 0.1f, 1f, 1.2f)
     }
 
     companion object {

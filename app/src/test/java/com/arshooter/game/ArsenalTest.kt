@@ -25,7 +25,7 @@ class ArsenalTest {
         g.enemies.add(s)
         g.update(0.016f, cam, fwd, false, 0)        // it turns to face the player
         g.weapon = WeaponType.SIDEARM
-        g.update(0.016f, cam, fwd, false, 1)
+        g.update(0.016f, floatArrayOf(0f, 0.75f, 0f), fwd, false, 1)   // chest height (the skeleton's skull starts ~1 m up)
         assertTrue(s.hp > EnemyType.SHIELD.hp - 10)
     }
 
