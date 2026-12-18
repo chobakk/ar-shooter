@@ -54,4 +54,7 @@ class ModelTest {
         mul34(t, 0, t, 0, out, 0)
         assertEquals(4f, out[3], 0f); assertEquals(6f, out[7], 0f); assertEquals(8f, out[11], 0f)
     }
+
+    /** Loading Looks runs its static tables; a field used before it is declared is null here and crashed every fight start in 0.1.23. */
+    @Test fun looksTablesInitialize() { Class.forName("com.arshooter.game.Looks") }
 }
