@@ -131,7 +131,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             boxes.begin()
             if (calibrating) drawPlanes(s, best)
             val halfTan = 1f / proj[0]
-            val animDt = if (tracking && !calibrating) dt else 0f   // enemies freeze while the game is paused
+            val animDt = if (tracking && !calibrating) dt * (if (game.slowMo > 0f) Game.SLOW else 1f) else 0f   // enemies freeze while the game is paused
             for (e in game.enemies) {
                 if (looks.drawEnemy(e, game.floorY, animDt, viewProj, lastCam, lastFwd, light)) drawBars(e, looks.topOf(e) + 0.12f)
                 else drawEnemy(e, light)

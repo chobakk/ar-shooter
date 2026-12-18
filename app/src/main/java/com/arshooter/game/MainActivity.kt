@@ -208,7 +208,15 @@ class MainActivity : Activity() {
         waveText.text = if (h.wave > 0) "WAVE ${h.wave}" else ""
         messageText.text = h.message
         hintText.text = when { h.down -> "Down! Getting back up..."; else -> h.hint }
-        weaponText.text = if (h.reloading) "${h.weapon}   reloading..." else "${h.weapon}   ${h.ammo} / ${h.mag}"
+        weaponText.text = android.text.SpannableStringBuilder().apply {
+            val low = !h.reloading && h.ammo * 4 <= h.mag
+            val big = if (h.reloading) "RELOADING" else "${h.ammo}"
+            append(big, android.text.style.RelativeSizeSpan(if (h.reloading) 1.1f else 1.8f), 0)
+            if (low) setSpan(android.text.style.ForegroundColorSpan(Color.rgb(255, 70, 50)), 0, big.length, 0)
+            if (!h.reloading) append(" / ${h.mag}", android.text.style.ForegroundColorSpan(Color.argb(170, 255, 255, 255)), 0)
+            append("\n" + h.weapon.uppercase(), android.text.style.RelativeSizeSpan(0.75f), 0)
+        }
+        hpBar.progressTintList = android.content.res.ColorStateList.valueOf(when { h.hp > 50 -> Color.rgb(76, 219, 106); h.hp > 25 -> Brand.ORANGE; else -> Color.rgb(255, 59, 48) })
         leftArrow.visibility = if (h.left) View.VISIBLE else View.INVISIBLE
         rightArrow.visibility = if (h.right) View.VISIBLE else View.INVISIBLE
         leftArrow.setTextColor(if (h.warnLeft) Color.RED else Color.WHITE)

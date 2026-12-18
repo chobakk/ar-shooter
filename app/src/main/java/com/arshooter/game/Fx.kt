@@ -69,6 +69,7 @@ class FxView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null
     private var last = System.nanoTime()
     private var lastKill = 0L; private var combo = 0
     private var shake = 0f
+    private var muzzle = 0f
     var hurt = 0f        // 0..1, set from the HUD
     var down = false
     /** The view that shakes (the whole fight screen). */
@@ -87,7 +88,9 @@ class FxView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null
             "streak" -> pops.add(Pop("STREAK READY", Color.rgb(255, 216, 74), 30f, life = 1.6f))
             "hurt" -> shake = max(shake, 0.6f)
             "explosion", "airstrike" -> shake = max(shake, 1f)
-            "shotgun" -> shake = max(shake, 0.25f)
+            "shotgun" -> { shake = max(shake, 0.25f); muzzle = 1f }
+            "shot" -> muzzle = 0.7f
+            "final" -> { shake = max(shake, 0.5f); pops.add(Pop("WAVE CLEAR", Brand.ORANGE, 44f, life = 1.8f)) }
         }
         if (pops.size > 6) pops.removeAt(0)
         invalidate()
@@ -104,6 +107,14 @@ class FxView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null
             vp.shader = RadialGradient(w / 2, h / 2, max(w, h) * 0.75f, intArrayOf(Color.TRANSPARENT, Color.argb((220 * v.coerceAtMost(1f)).toInt(), 150, 0, 0)),
                 floatArrayOf(0.45f, 1f), Shader.TileMode.CLAMP)
             c.drawRect(0f, 0f, w, h, vp); busy = true
+        }
+
+        // Muzzle light: a warm flash from the gun side of the screen.
+        if (muzzle > 0.01f) {
+            vp.shader = RadialGradient(w * 0.62f, h * 0.85f, max(w, h) * 0.55f, intArrayOf(Color.argb((90 * muzzle).toInt(), 255, 190, 90), Color.TRANSPARENT),
+                null, Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, w, h, vp)
+            muzzle = max(0f, muzzle - dt * 14f); busy = true
         }
 
         // Callouts rise and fade under the crosshair (newest lowest).
