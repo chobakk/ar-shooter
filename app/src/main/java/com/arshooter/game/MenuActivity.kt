@@ -36,6 +36,7 @@ fun Context.button(text: String, onClick: () -> Unit) = label(text, 16f, true).a
     gravity = Gravity.CENTER; minHeight = dp(52); setBackgroundResource(R.drawable.pill_btn)
     setPadding(dp(18), dp(10), dp(18), dp(10)); setOnClickListener { onClick() }
     layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+    pressable()
 }
 fun Context.column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(24), dp(20), dp(24)) }
 
@@ -52,8 +53,11 @@ class MenuActivity : Activity() {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
         profile = Profile(this)
-        root = column()
-        setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(20, 23, 15)); addView(root) })
+        root = column().apply { setPadding(dp(20), dp(36), dp(20), dp(32)) }
+        setContentView(android.widget.FrameLayout(this).apply {
+            addView(MenuBackdrop(this@MenuActivity))
+            addView(ScrollView(this@MenuActivity).apply { isVerticalScrollBarEnabled = false; addView(root) })
+        })
         Updater.check(this)
         CrashLog.showIfAny(this)
         if (!profile.awareOk) {
@@ -76,29 +80,49 @@ class MenuActivity : Activity() {
     private fun build() {
         root.removeAllViews()
         val (level, xp) = profile.load()
-        root.addView(label("AR Shooter", 34f, true))
-        root.addView(label("Level $level" + if (level < Progression.MAX_LEVEL) "  ·  $xp / ${Progression.xpToNext(level)} XP" else "  ·  max level", 16f))
-        root.addView(button("World map: walk to enemy zones") { startActivity(Intent(this, MapActivity::class.java)) })
-        root.addView(button("Wave survival") { startFight(Mode.WAVES) })
+        root.addView(title("AR SHOOTER"))
+        root.addView(label("FIGHT IN YOUR WORLD", 13f, true).apply { letterSpacing = 0.4f; setTextColor(Brand.ORANGE) })
+
+        val rank = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = card(); setPadding(dp(16), dp(12), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(22) }
+            addView(label("LEVEL $level", 18f, true))
+            if (level < Progression.MAX_LEVEL) {
+                addView(meter(xp, Progression.xpToNext(level)))
+                addView(label("$xp / ${Progression.xpToNext(level)} XP to level ${level + 1}", 12f).apply { setTextColor(Brand.MUTED); setPadding(0, dp(4), 0, 0) })
+            } else addView(label("Max level reached", 12f).apply { setTextColor(Brand.MUTED) })
+        }
+        root.addView(rank)
+        root.addView(primaryButton("PLAY", "Wave survival: hold out as long as you can") { startFight(Mode.WAVES) })
         root.addView(button("Zombie infection") { startFight(Mode.ZOMBIES) })
+        root.addView(button("World map: walk to enemy zones") { startActivity(Intent(this, MapActivity::class.java)) })
         root.addView(button("Multiplayer: play with phones nearby") { startActivity(Intent(this, LobbyActivity::class.java)) })
         val pts = profile.pointsLeft()
         root.addView(button("Loadout: weapons and attachments") { loadout() })
-        root.addView(button("Skills" + if (pts > 0) "  ($pts point${if (pts > 1) "s" else ""} to spend)" else "") { skills() })
+        root.addView(button("Skills" + if (pts > 0) "  ($pts point${if (pts > 1) "s" else ""} to spend)" else "") { skills() }.apply { if (pts > 0) setTextColor(Brand.ORANGE) })
         root.addView(button("About and updates") { about() })
 
-        root.addView(label("Today's missions", 22f, true).apply { setPadding(0, dp(28), 0, dp(4)) })
+        root.addView(label("TODAY'S MISSIONS", 16f, true).apply { letterSpacing = 0.2f; setTextColor(Brand.ORANGE); setPadding(0, dp(30), 0, dp(4)) })
         Daily.missions(profile.today()).forEachIndexed { i, m ->
             val have = min(profile.stat(m.stat), m.target)
-            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
-            row.addView(label("${m.text}\n$have / ${m.target}  ·  +${m.xp} XP", 15f), LinearLayout.LayoutParams(0, -2, 1f))
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL; background = card(); setPadding(dp(14), dp(10), dp(14), dp(10))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+            }
+            row.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(label(m.text, 15f, true))
+                addView(meter(have, m.target))
+                addView(label("$have / ${m.target}  ·  +${m.xp} XP", 12f).apply { setTextColor(Brand.MUTED); setPadding(0, dp(4), 0, 0) })
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10) })
             when {
                 profile.claimed(i) -> row.addView(label("Done ✓", 15f, true))
                 have >= m.target -> row.addView(button("Claim") { if (profile.claim(i, m)) build() }.apply { layoutParams = LinearLayout.LayoutParams(-2, -2) })
             }
             root.addView(row)
         }
-        root.addView(label("New missions every day. They count in every mode.", 13f).apply { alpha = 0.7f })
+        root.addView(label("New missions every day. They count in every mode.", 13f).apply { alpha = 0.7f; setPadding(0, dp(10), 0, 0) })
+        for (i in 0 until root.childCount) root.getChildAt(i).enter(i)
     }
 
     private fun about() {

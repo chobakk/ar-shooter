@@ -42,7 +42,7 @@ class MainActivity : Activity() {
     private lateinit var waveText: TextView; private lateinit var messageText: TextView
     private lateinit var hintText: TextView; private lateinit var weaponText: TextView
     private lateinit var leftArrow: TextView; private lateinit var rightArrow: TextView
-    private lateinit var hurtOverlay: View; private lateinit var crosshair: CrosshairView
+    private lateinit var fxView: FxView; private lateinit var crosshair: CrosshairView
     private lateinit var calibPanel: View; private lateinit var calibText: TextView; private lateinit var calibBar: ProgressBar
     private lateinit var startBtn: View; private lateinit var calibBtn: View; private lateinit var controls: View
     private lateinit var streakBtn: TextView; private lateinit var infectionText: TextView; private lateinit var radar: MiniRadarView
@@ -59,7 +59,8 @@ class MainActivity : Activity() {
         waveText = findViewById(R.id.waveText); messageText = findViewById(R.id.messageText)
         hintText = findViewById(R.id.hintText); weaponText = findViewById(R.id.weaponText)
         leftArrow = findViewById(R.id.leftArrow); rightArrow = findViewById(R.id.rightArrow)
-        hurtOverlay = findViewById(R.id.hurtOverlay); crosshair = findViewById(R.id.crosshair)
+        fxView = findViewById(R.id.fxView); crosshair = findViewById(R.id.crosshair)
+        fxView.shakeTarget = findViewById(R.id.glView)
         calibPanel = findViewById(R.id.calibPanel); calibText = findViewById(R.id.calibText); calibBar = findViewById(R.id.calibBar)
         startBtn = findViewById(R.id.startBtn); calibBtn = findViewById(R.id.calibBtn); controls = findViewById(R.id.controls)
 
@@ -199,18 +200,28 @@ class MainActivity : Activity() {
         v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
     }
 
+    fun fx(ev: String) = runOnUiThread { fxView.trigger(ev) }
+
     fun showHud(h: Hud) = runOnUiThread {
         hpText.text = "HP ${h.hp}"; hpBar.progress = h.hp
         levelText.text = "LVL ${h.level}"; xpBar.max = h.xpNext; xpBar.progress = h.xp
         waveText.text = if (h.wave > 0) "WAVE ${h.wave}" else ""
         messageText.text = h.message
         hintText.text = when { h.down -> "Down! Getting back up..."; else -> h.hint }
-        weaponText.text = if (h.reloading) "${h.weapon}   reloading..." else "${h.weapon}   ${h.ammo} / ${h.mag}"
+        weaponText.text = android.text.SpannableStringBuilder().apply {
+            val low = !h.reloading && h.ammo * 4 <= h.mag
+            val big = if (h.reloading) "RELOADING" else "${h.ammo}"
+            append(big, android.text.style.RelativeSizeSpan(if (h.reloading) 1.1f else 1.8f), 0)
+            if (low) setSpan(android.text.style.ForegroundColorSpan(Color.rgb(255, 70, 50)), 0, big.length, 0)
+            if (!h.reloading) append(" / ${h.mag}", android.text.style.ForegroundColorSpan(Color.argb(170, 255, 255, 255)), 0)
+            append("\n" + h.weapon.uppercase(), android.text.style.RelativeSizeSpan(0.75f), 0)
+        }
+        hpBar.progressTintList = android.content.res.ColorStateList.valueOf(when { h.hp > 50 -> Color.rgb(76, 219, 106); h.hp > 25 -> Brand.ORANGE; else -> Color.rgb(255, 59, 48) })
         leftArrow.visibility = if (h.left) View.VISIBLE else View.INVISIBLE
         rightArrow.visibility = if (h.right) View.VISIBLE else View.INVISIBLE
         leftArrow.setTextColor(if (h.warnLeft) Color.RED else Color.WHITE)
         rightArrow.setTextColor(if (h.warnRight) Color.RED else Color.WHITE)
-        hurtOverlay.alpha = (h.hurt * 1.2f).coerceAtMost(0.45f) + if (h.down) 0.4f else 0f
+        if (fxView.hurt != h.hurt || fxView.down != h.down) { fxView.hurt = h.hurt; fxView.down = h.down; fxView.invalidate() }
         crosshair.setState(h.hitMarker, h.head)
         streakBtn.visibility = if (h.streak.isNotEmpty() && !h.calibrating) View.VISIBLE else View.GONE
         streakBtn.text = h.streak

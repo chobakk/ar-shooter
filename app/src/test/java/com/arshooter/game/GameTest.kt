@@ -36,6 +36,8 @@ class GameTest {
         g.update(0.016f, floatArrayOf(0f, 1.15f, 0f), floatArrayOf(0f, 0f, -1f), true, 1)
         assertEquals(8, g.level)
         assertTrue(WeaponType.SHOTGUN in g.unlocked())
+        assertTrue(g.slowMo > 0f && "final" in g.events)                        // last enemy down: slow motion
+        assertTrue(g.bursts.any { it[3].toInt() == Game.FX_DEATH })               // and a death burst to draw
         g.save(); assertEquals(8, store.level)
     }
 

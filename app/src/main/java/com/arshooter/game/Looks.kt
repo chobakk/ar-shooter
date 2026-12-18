@@ -169,6 +169,8 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
     companion object {
         /** Height of the skeleton models (top of the skull, standing) in model units; the game scales to EnemyType.height. */
         const val REF_HEIGHT = 2.1f
+        // Must come before the Looks below: they use it as their default rim during static init.
+        private val PURPLE = floatArrayOf(0.8f, 0.3f, 1f, 0f)
         private val MINION = Look("skel_minion", "shoot", "walk")
         private val MAGE = Look("skel_mage", "cast", "walk")
         private val ROGUE = Look("skel_rogue", "slash", "run")
@@ -177,7 +179,6 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
         private val SNIPER = Look("skel_minion", "shoot", "walk", floatArrayOf(0.7f, 0.75f, 0.85f, 1f), floatArrayOf(1f, 0.45f, 0.1f, 0f))
         private val GUARD = Look("skel_guard", "slash", "walk", ModelRenderer.ONE, floatArrayOf(0.3f, 0.6f, 1f, 0f))
         private val BOSS = Look("skel_warrior", "chop", "walk", floatArrayOf(1f, 0.8f, 0.75f, 1f), floatArrayOf(1f, 0.1f, 0.05f, 0f))
-        private val PURPLE = floatArrayOf(0.8f, 0.3f, 1f, 0f)
         private val GUN = mapOf(
             WeaponType.RIFLE to "gun_rifle", WeaponType.SIDEARM to "gun_pistol", WeaponType.SHOTGUN to "gun_shotgun",
             WeaponType.SMG to "gun_smg", WeaponType.MARKSMAN to "gun_marksman", WeaponType.SNIPER to "gun_sniper",

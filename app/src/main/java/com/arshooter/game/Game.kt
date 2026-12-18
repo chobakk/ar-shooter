@@ -216,7 +216,9 @@ class Game(
     var hitMarker = 0f; var headMarker = false
     var recoil = 0f                      // 1 right after a shot, decays to 0 (drives the on-screen gun kick)
     var hurtFlash = 0f
+    var slowMo = 0f
     var message = ""; var messageTime = 0f
+    val bursts = ArrayDeque<FloatArray>()   // x, y, z, FX_* kind: where to show sparks/dust/fire
     val events = ArrayDeque<String>()   // "shot","shotgun","hit","head","kill","warn","hurt","reload","levelup","empty"
 
     fun unlocked() = WeaponType.values().filter { it.unlockLevel <= level }
@@ -238,7 +240,9 @@ class Game(
      * One tick. cam = camera position, fwd = unit forward vector of the camera.
      * triggerDown/pressCount come from the fire button.
      */
-    fun update(dt: Float, cam: FloatArray, fwd: FloatArray, triggerDown: Boolean, pressCount: Int) {
+    fun update(realDt: Float, cam: FloatArray, fwd: FloatArray, triggerDown: Boolean, pressCount: Int) {
+        // Slow motion for a moment after the last enemy of a wave falls.
+        val dt = if (slowMo > 0f) { slowMo -= realDt; realDt * SLOW } else realDt
         hitMarker = max(0f, hitMarker - dt); recoil = max(0f, recoil - dt * 8f); hurtFlash = max(0f, hurtFlash - dt)
         messageTime = max(0f, messageTime - dt)
         if (floorY.isNaN() || finished) return
@@ -332,7 +336,7 @@ class Game(
                     e.hp -= (baseDmg * (1f - r / 3.5f)).toInt(); e.hitFlash = 0.2f; anyHit = true
                     if (e.hp <= 0) kill(e, false, shooter, weapon)
                 }
-                events.add("explosion")
+                events.add("explosion"); fx(ix, floorY + 0.1f, iz, FX_BLAST)
                 return@repeat
             }
             best?.let { h ->
@@ -343,6 +347,7 @@ class Game(
                 val shielded = f.type == EnemyType.SHIELD && !h.head && (-sin(f.yaw) * d[0] - cos(f.yaw) * d[2]) < -0.5f
                 val dmg = (baseDmg * falloff * elite * (if (h.head) 2f else 1f) * (if (shielded) 0.15f else 1f)).toInt()
                 h.enemy.hp -= dmg; h.enemy.hitFlash = 0.12f
+                fx(cam[0] + d[0] * h.dist, cam[1] + d[1] * h.dist, cam[2] + d[2] * h.dist, if (h.head) FX_HEAD else FX_HIT)
                 anyHit = true; anyHead = anyHead || h.head
                 if (h.enemy.hp <= 0 && h.enemy.alive) kill(h.enemy, h.head, shooter, weapon)
             }
@@ -350,8 +355,12 @@ class Game(
         return anyHit to anyHead
     }
 
+    private fun fx(x: Float, y: Float, z: Float, kind: Int) { if (bursts.size < 64) bursts.add(floatArrayOf(x, y, z, kind.toFloat())) }
+
     private fun kill(e: Enemy, head: Boolean, by: Int = -1, w: WeaponType? = null) {
         e.deadFor = 0f; e.telegraph = -1f
+        fx(e.x, floorY + e.type.height * 0.5f, e.z, FX_DEATH)
+        if (!multiplayer && toSpawn.isEmpty() && enemies.none { it.alive }) { slowMo = 1.2f; events.add("final") }
         if (by != -1) { outHits.add(Triple(by, head, e.type.xp + if (head) 5 else 0)); return }
         events.add("kill")
         if (w != null) weaponKills[w] = (weaponKills[w] ?: 0) + 1
@@ -544,6 +553,8 @@ class Game(
     companion object {
         const val TELEGRAPH = 0.9f
         const val RISE_SEC = 1.6f
+        const val SLOW = 0.3f
+        const val FX_HIT = 0; const val FX_HEAD = 1; const val FX_DEATH = 2; const val FX_BLAST = 3
         private val ELITES = listOf(EnemyType.HEAVY, EnemyType.SNIPER, EnemyType.SHIELD, EnemyType.DRONE)
         fun waveRoster(wave: Int): List<EnemyType> {
             val n = 2 + wave
