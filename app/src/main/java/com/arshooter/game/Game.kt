@@ -62,6 +62,12 @@ data class Perks(
     val regenDelay: Float = 5f, val telegraphBonus: Float = 0f, val radarRange: Float = 8f,
 )
 
+/** One-run bonuses picked after a boss falls (single player only; they reset when the run ends). */
+enum class RunPerk(val label: String) {
+    DAMAGE("+20% damage"), SHIELD("+50% shield, faster recharge"), RELOAD("30% faster reload"),
+    MAG("+30% magazine size"), LEECH("Kills restore 10 HP"),
+}
+
 enum class Streak(val label: String, val kills: Int) {
     RADAR("Radar sweep", 3), SENTRY("Sentry turret", 5), DRONE("Attack drone", 7), AIRSTRIKE("Air strike", 10)
 }
@@ -99,6 +105,20 @@ class Enemy(val type: EnemyType, var x: Float, var z: Float) {
     var hitFlash = 0f
     var rising = 0f              // >0 while climbing out of the ground after spawning; it can be shot but does not act
     var phase = 0                // boss: reinforcements called at 66% and 33% health
+    var shownYaw = Float.NaN     // what is drawn: turns smoothly towards yaw instead of snapping
+    var stagger = 0f             // 1 right after a hit, eases to 0 (drives the flinch/lean back)
+
+    val drawYaw get() = if (shownYaw.isNaN()) yaw else shownYaw
+
+    /** Visual easing only; game logic keeps using yaw. */
+    fun ease(dt: Float) {
+        stagger = max(0f, stagger - dt * 5f)
+        if (shownYaw.isNaN() || rising > 0f) { shownYaw = yaw; return }
+        var d = yaw - shownYaw
+        while (d > Math.PI) d -= (2 * Math.PI).toFloat()
+        while (d < -Math.PI) d += (2 * Math.PI).toFloat()
+        shownYaw += d * min(1f, dt * 8f)
+    }
     val parts = partsFor(type)
     val alive get() = deadFor < 0f
 }
@@ -176,6 +196,11 @@ class Game(
 ) {
     val maxHp = 100f * perks.maxHpMul
     var hp = maxHp
+    /** Recharging shield on top of health: takes damage first, refills after a few quiet seconds. */
+    var maxShield = 50f
+    var shield = maxShield
+    var shieldFlash = 0f                 // 1 when the shield takes a hit (blue screen flash)
+    private var shieldDelay = 3f
     var sinceHurt = 99f
     var downTimer = -1f
     var level: Int; var xp: Int
@@ -183,8 +208,15 @@ class Game(
 
     // ---- weapons
     var weapon = WeaponType.RIFLE
+    /** SWAP toggles between this and the sidearm; holding SWAP picks the next primary. */
+    var primary = WeaponType.RIFLE
     private fun att(w: WeaponType) = attachments[w]
-    fun magOf(w: WeaponType) = (w.mag * (att(w)?.mag ?: 1f)).toInt()
+    fun magOf(w: WeaponType) = (w.mag * (att(w)?.mag ?: 1f) * runMag).toInt()
+
+    // ---- run perks (after each boss)
+    var perkChoices: List<RunPerk>? = null
+    val runPerks = mutableListOf<RunPerk>()
+    private var runDmg = 1f; private var runReload = 1f; private var runMag = 1f
     val ammo = WeaponType.values().associateWith { magOf(it) }.toMutableMap()
     val weaponKills = HashMap<WeaponType, Int>()   // flushed to the profile for weapon mastery
     var reloadLeft = 0f
@@ -224,14 +256,32 @@ class Game(
     fun unlocked() = WeaponType.values().filter { it.unlockLevel <= level }
 
     fun swapWeapon() {
-        val list = unlocked()
-        weapon = list[(list.indexOf(weapon) + 1) % list.size]
-        swapLeft = 0.4f; reloadLeft = 0f
+        weapon = if (weapon == WeaponType.SIDEARM) primary else WeaponType.SIDEARM
+        swapLeft = SWAP_SEC; reloadLeft = 0f; events.add("swap")
+    }
+
+    fun nextPrimary() {
+        val list = unlocked().filter { it != WeaponType.SIDEARM }
+        if (list.isEmpty()) return
+        primary = list[(list.indexOf(primary) + 1) % list.size]
+        weapon = primary; swapLeft = SWAP_SEC; reloadLeft = 0f; events.add("swap"); say(primary.label)
+    }
+
+    fun pickPerk(i: Int) {
+        val p = perkChoices?.getOrNull(i) ?: return
+        perkChoices = null; runPerks.add(p); events.add("perk"); say(p.label)
+        when (p) {
+            RunPerk.DAMAGE -> runDmg *= 1.2f
+            RunPerk.SHIELD -> { maxShield *= 1.5f; shield = maxShield; shieldDelay *= 0.7f }
+            RunPerk.RELOAD -> runReload *= 0.7f
+            RunPerk.MAG -> { runMag *= 1.3f; for (w in WeaponType.values()) ammo[w] = magOf(w) }
+            RunPerk.LEECH -> {}
+        }
     }
 
     fun reload() {
         if (reloadLeft > 0f || ammo[weapon] == magOf(weapon)) return
-        reloadLeft = weapon.reloadSec * perks.reloadMul * (att(weapon)?.reload ?: 1f); events.add("reload")
+        reloadLeft = weapon.reloadSec * perks.reloadMul * (att(weapon)?.reload ?: 1f) * runReload; events.add("reload")
     }
 
     private fun say(m: String) { message = m; messageTime = 2.5f }
@@ -243,7 +293,7 @@ class Game(
     fun update(realDt: Float, cam: FloatArray, fwd: FloatArray, triggerDown: Boolean, pressCount: Int) {
         // Slow motion for a moment after the last enemy of a wave falls.
         val dt = if (slowMo > 0f) { slowMo -= realDt; realDt * SLOW } else realDt
-        hitMarker = max(0f, hitMarker - dt); recoil = max(0f, recoil - dt * 8f); hurtFlash = max(0f, hurtFlash - dt)
+        hitMarker = max(0f, hitMarker - dt); recoil = max(0f, recoil - dt * 8f); hurtFlash = max(0f, hurtFlash - dt); shieldFlash = max(0f, shieldFlash - dt * 3f)
         messageTime = max(0f, messageTime - dt)
         if (floorY.isNaN() || finished) return
 
@@ -271,10 +321,11 @@ class Game(
         // regen
         sinceHurt += dt
         if (sinceHurt > perks.regenDelay) hp = min(maxHp, hp + 10f * dt)
+        if (sinceHurt > shieldDelay && shield < maxShield) { shield = min(maxShield, shield + 30f * dt); if (shield >= maxShield) events.add("shield_full") }
 
         if (isClient) {
             cam.copyInto(lastCam)
-            for (e in enemies) { val k = min(1f, dt * 10f); e.x += (e.netX - e.x) * k; e.z += (e.netZ - e.z) * k }
+            for (e in enemies) { val k = min(1f, dt * 10f); e.x += (e.netX - e.x) * k; e.z += (e.netZ - e.z) * k; e.ease(dt) }
             return
         }
         updateStreaks(dt, cam)
@@ -295,7 +346,7 @@ class Game(
     /** Hit test one trigger pull from shooter (-1 = this phone). Returns (hit anything, any headshot). */
     private fun shoot(cam: FloatArray, fwd: FloatArray, weapon: WeaponType, shooter: Int): Pair<Boolean, Boolean> {
         val at = if (shooter == -1) att(weapon) else null
-        val spread = weapon.spreadDeg * (at?.spread ?: 1f); val baseDmg = weapon.damage * (at?.damage ?: 1f)
+        val spread = weapon.spreadDeg * (at?.spread ?: 1f); val baseDmg = weapon.damage * (at?.damage ?: 1f) * (if (shooter == -1) runDmg else 1f)
         // Basis around the forward vector for spread.
         val up = if (abs(fwd[1]) > 0.95f) floatArrayOf(1f, 0f, 0f) else floatArrayOf(0f, 1f, 0f)
         val r = norm(cross(fwd, up)); val u = cross(r, fwd)
@@ -333,7 +384,7 @@ class Game(
                 for (e in enemies.toList()) if (e.alive) {
                     val r = sqrt((e.x - ix) * (e.x - ix) + (e.z - iz) * (e.z - iz))
                     if (r > 2.5f) continue
-                    e.hp -= (baseDmg * (1f - r / 3.5f)).toInt(); e.hitFlash = 0.2f; anyHit = true
+                    e.hp -= (baseDmg * (1f - r / 3.5f)).toInt(); e.hitFlash = 0.2f; e.stagger = 1f; anyHit = true
                     if (e.hp <= 0) kill(e, false, shooter, weapon)
                 }
                 events.add("explosion"); fx(ix, floorY + 0.1f, iz, FX_BLAST)
@@ -346,7 +397,7 @@ class Game(
                 val f = h.enemy
                 val shielded = f.type == EnemyType.SHIELD && !h.head && (-sin(f.yaw) * d[0] - cos(f.yaw) * d[2]) < -0.5f
                 val dmg = (baseDmg * falloff * elite * (if (h.head) 2f else 1f) * (if (shielded) 0.15f else 1f)).toInt()
-                h.enemy.hp -= dmg; h.enemy.hitFlash = 0.12f
+                h.enemy.hp -= dmg; h.enemy.hitFlash = 0.12f; h.enemy.stagger = if (h.enemy.type == EnemyType.BOSS) 0.4f else 1f
                 fx(cam[0] + d[0] * h.dist, cam[1] + d[1] * h.dist, cam[2] + d[2] * h.dist, if (h.head) FX_HEAD else FX_HIT)
                 anyHit = true; anyHead = anyHead || h.head
                 if (h.enemy.hp <= 0 && h.enemy.alive) kill(h.enemy, h.head, shooter, weapon)
@@ -366,6 +417,7 @@ class Game(
         if (w != null) weaponKills[w] = (weaponKills[w] ?: 0) + 1
         kills++; if (head) headshots++; if (e.type.elite) eliteKills++
         addXp(e.type.xp + if (head) 5 else 0)
+        if (RunPerk.LEECH in runPerks) hp = min(maxHp, hp + 10f * runPerks.count { it == RunPerk.LEECH })
         streak++
         Streak.values().firstOrNull { it.kills == streak }?.let { earned.add(it); events.add("streak"); say("${it.label} ready!") }
     }
@@ -419,7 +471,7 @@ class Game(
             ?.takeIf { (it.x - x) * (it.x - x) + (it.z - z) * (it.z - z) < range * range }
 
     private fun autoHit(e: Enemy, dmg: Int) {
-        e.hp -= dmg; e.hitFlash = 0.12f
+        e.hp -= dmg; e.hitFlash = 0.12f; e.stagger = 0.6f
         if (e.hp <= 0 && e.alive) kill(e, false)
     }
 
@@ -457,6 +509,7 @@ class Game(
         while (it.hasNext()) {
             val e = it.next()
             e.hitFlash = max(0f, e.hitFlash - dt)
+            e.ease(dt)
             if (!e.alive) { e.deadFor += dt; if (e.deadFor > 1.2f) it.remove(); continue }
             if (e.type == EnemyType.BOSS && e.phase < 2 && e.hp < e.type.hp * (if (e.phase == 0) 0.66f else 0.33f)) {
                 e.phase++; repeat(3) { toSpawn.add(EnemyType.GRUNT) }; spawnTimer = 0f
@@ -512,12 +565,21 @@ class Game(
         }
     }
 
-    private fun hurt(d: Float) {
-        hp -= d; sinceHurt = 0f; hurtFlash = 0.35f; events.add("hurt")
+    private fun hurt(dmg: Float) {
+        sinceHurt = 0f
+        val absorbed = min(shield, dmg)
+        var d = dmg
+        if (absorbed > 0f) {
+            shield -= absorbed; d -= absorbed; shieldFlash = 1f
+            events.add(if (shield <= 0f) "shield_break" else "shield")
+            if (d <= 0f) return
+        }
+        hp -= d; hurtFlash = 0.35f; events.add("hurt")
         if (hp <= 0f) { hp = 0f; downTimer = 4f; streak = 0; say("You're down"); save() }
     }
 
     private fun updateWaves(dt: Float, cam: FloatArray, fwd: FloatArray) {
+        if (perkChoices != null) return   // the next wave waits while a perk is being picked
         if (toSpawn.isEmpty() && enemies.none { it.alive }) {
             if (waveBreak <= 0f) {
                 if (wave > 0) { addXp(20 * wave); wavesCleared++; save() }
@@ -532,7 +594,12 @@ class Game(
                 spawnTimer = 0f; waveBreak = 4f
                 say("Wave $wave")
             } else {
-                if (wave > 0 && waveBreak == 4f) say("Wave $wave cleared")
+                if (wave > 0 && waveBreak == 4f) {
+                    say("Wave $wave cleared")
+                    if (mode == Mode.WAVES && wave % 10 == 0 && !multiplayer) {
+                        perkChoices = RunPerk.values().toList().shuffled(rng).take(3); events.add("perk_offer")
+                    }
+                }
                 waveBreak -= dt
             }
         }
@@ -554,6 +621,7 @@ class Game(
         const val TELEGRAPH = 0.9f
         const val RISE_SEC = 1.6f
         const val SLOW = 0.3f
+        const val SWAP_SEC = 0.4f
         const val FX_HIT = 0; const val FX_HEAD = 1; const val FX_DEATH = 2; const val FX_BLAST = 3
         private val ELITES = listOf(EnemyType.HEAVY, EnemyType.SNIPER, EnemyType.SHIELD, EnemyType.DRONE)
         fun waveRoster(wave: Int): List<EnemyType> {

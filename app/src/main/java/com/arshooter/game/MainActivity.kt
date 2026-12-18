@@ -21,6 +21,8 @@ import android.view.WindowManager
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.CameraConfig
+import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
 import com.google.ar.core.Session
 import com.google.ar.core.exceptions.UnavailableException
@@ -47,6 +49,7 @@ class MainActivity : Activity() {
     private lateinit var startBtn: View; private lateinit var calibBtn: View; private lateinit var controls: View
     private lateinit var streakBtn: TextView; private lateinit var infectionText: TextView; private lateinit var radar: MiniRadarView
     private lateinit var resultPanel: View; private lateinit var resultText: TextView
+    private lateinit var shieldBar: ProgressBar; private lateinit var perkPanel: View; private lateinit var perkBtns: List<TextView>
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +69,9 @@ class MainActivity : Activity() {
 
         streakBtn = findViewById(R.id.streakBtn); infectionText = findViewById(R.id.infectionText); radar = findViewById(R.id.miniRadar)
         resultPanel = findViewById(R.id.resultPanel); resultText = findViewById(R.id.resultText)
+        shieldBar = findViewById(R.id.shieldBar); perkPanel = findViewById(R.id.perkPanel)
+        perkBtns = listOf(R.id.perk0, R.id.perk1, R.id.perk2).map { findViewById(it) }
+        perkBtns.forEachIndexed { i, b -> b.setOnClickListener { perkPanel.visibility = View.GONE; glView.queueEvent { game.pickPerk(i) } } }
 
         profile = Profile(this)
         val mode = Mode.valueOf(intent.getStringExtra("mode") ?: Mode.WAVES.name)
@@ -95,7 +101,11 @@ class MainActivity : Activity() {
             true
         }
         findViewById<View>(R.id.reloadBtn).setOnClickListener { glView.queueEvent { game.reload() } }
-        findViewById<View>(R.id.swapBtn).setOnClickListener { glView.queueEvent { game.swapWeapon() } }
+        // Tap: primary <-> sidearm. Hold: next primary gun.
+        findViewById<View>(R.id.swapBtn).apply {
+            setOnClickListener { glView.queueEvent { game.swapWeapon() } }
+            setOnLongClickListener { glView.queueEvent { game.nextPrimary() }; buzz(20); true }
+        }
         val lightBtn = findViewById<TextView>(R.id.lightBtn)
         lightBtn.setOnClickListener {
             torchOn = !torchOn
@@ -122,6 +132,11 @@ class MainActivity : Activity() {
                     installRequested = true; return
                 }
                 session = Session(this).also { s ->
+                    // A 60 fps camera stream makes tracking and the whole view twice as fluid where the phone supports it.
+                    runCatching {
+                        val filter = CameraConfigFilter(s).setTargetFps(java.util.EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_60))
+                        s.getSupportedCameraConfigs(filter).firstOrNull()?.let { s.cameraConfig = it }
+                    }
                     s.configure(Config(s).apply {
                         planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
                         lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
@@ -204,6 +219,12 @@ class MainActivity : Activity() {
 
     fun showHud(h: Hud) = runOnUiThread {
         hpText.text = "HP ${h.hp}"; hpBar.progress = h.hp
+        shieldBar.max = h.shieldMax; shieldBar.progress = h.shield
+        shieldBar.alpha = 0.75f + 0.25f * h.shieldFlash
+        if (h.perks.isNotEmpty() && perkPanel.visibility != View.VISIBLE) {
+            perkBtns.forEachIndexed { i, b -> b.visibility = if (i < h.perks.size) View.VISIBLE else View.GONE; b.text = h.perks.getOrElse(i) { "" } }
+            perkPanel.visibility = View.VISIBLE
+        } else if (h.perks.isEmpty()) perkPanel.visibility = View.GONE
         levelText.text = "LVL ${h.level}"; xpBar.max = h.xpNext; xpBar.progress = h.xp
         waveText.text = if (h.wave > 0) "WAVE ${h.wave}" else ""
         messageText.text = h.message
@@ -214,7 +235,7 @@ class MainActivity : Activity() {
             append(big, android.text.style.RelativeSizeSpan(if (h.reloading) 1.1f else 1.8f), 0)
             if (low) setSpan(android.text.style.ForegroundColorSpan(Color.rgb(255, 70, 50)), 0, big.length, 0)
             if (!h.reloading) append(" / ${h.mag}", android.text.style.ForegroundColorSpan(Color.argb(170, 255, 255, 255)), 0)
-            append("\n" + h.weapon.uppercase(), android.text.style.RelativeSizeSpan(0.75f), 0)
+            append("\n" + (if (h.primary) "PRIMARY · " else "SECONDARY · ") + h.weapon.uppercase(), android.text.style.RelativeSizeSpan(0.75f), 0)
         }
         hpBar.progressTintList = android.content.res.ColorStateList.valueOf(when { h.hp > 50 -> Color.rgb(76, 219, 106); h.hp > 25 -> Brand.ORANGE; else -> Color.rgb(255, 59, 48) })
         leftArrow.visibility = if (h.left) View.VISIBLE else View.INVISIBLE

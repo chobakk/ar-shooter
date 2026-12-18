@@ -4,6 +4,7 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.google.ar.core.Plane
+import com.google.ar.core.Frame
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
@@ -11,7 +12,12 @@ import com.google.ar.core.exceptions.CameraNotAvailableException
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** What the on-screen HUD shows; built on the GL thread, read on the UI thread. */
 data class Hud(
@@ -20,6 +26,7 @@ data class Hud(
     val hitMarker: Boolean, val head: Boolean, val hurt: Float,
     val left: Boolean, val right: Boolean, val warnLeft: Boolean, val warnRight: Boolean,
     val hint: String, val down: Boolean,
+    val shield: Int, val shieldMax: Int, val shieldFlash: Float, val perks: List<String>, val primary: Boolean,
     val calibrating: Boolean, val calibStep: String, val calibProgress: Int, val floorReady: Boolean,
     val streak: String, val infection: Int, val radar: FloatArray, val radarRange: Float,
     val finished: Boolean, val result: String,
@@ -51,6 +58,17 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     private var light = 1f
     private val lastCam = FloatArray(3); private val lastFwd = floatArrayOf(0f, 0f, -1f)
 
+    // Floor calibration: the plane under the screen centre is the floor; after START it is locked and
+    // only small refinements of its height are followed (smoothly), so enemies never hop.
+    private var floorPlane: Plane? = null
+    private var floorGuessed = false
+    private var aimOk = false; private val aim = FloatArray(3)
+    private var readyFor = 0f
+
+    // First-person weapon motion (all springs, in camera space).
+    private var swayYaw = 0f; private var swayPitch = 0f; private var prevYaw = Float.NaN; private var prevPitch = 0f
+    private var moveSpeed = 0f; private var bobPhase = 0f; private var idleT = 0f
+    private var kick = 0f; private var kickVel = 0f; private var frameDt = 0f
     private val proj = FloatArray(16); private val view = FloatArray(16); private val viewProj = FloatArray(16)
     private val base = FloatArray(16); private val m = FloatArray(16)
     private val world = FloatArray(4); private val eye = FloatArray(4)
@@ -77,6 +95,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
         bg.draw(frame)
         val dt = if (lastTs == 0L) 0f else ((frame.timestamp - lastTs) / 1e9f).coerceIn(0f, 0.1f)
         lastTs = frame.timestamp
+        frameDt = dt
 
         val camera = frame.camera
         var hint = ""
@@ -101,18 +120,29 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             val z = pose.zAxis
             val fwd = floatArrayOf(-z[0], -z[1], -z[2])
 
-            // Floor = the biggest upward-facing plane well below the phone.
-            var bestArea = 0f
-            for (p in s.getAllTrackables(Plane::class.java)) {
-                if (p.trackingState != TrackingState.TRACKING || p.type != Plane.Type.HORIZONTAL_UPWARD_FACING || p.subsumedBy != null) continue
-                if (p.centerPose.ty() > cam[1] - 0.3f) continue
-                val area = p.extentX * p.extentZ
-                if (area > bestArea) { bestArea = area; best = p }
+            best = pickFloor(frame, cam)
+            floorArea = best?.let { it.extentX * it.extentZ } ?: 0f
+            best?.let { p ->
+                val y = p.centerPose.ty()
+                val f = game.floorY
+                game.floorY = when {
+                    f.isNaN() || floorGuessed -> { floorGuessed = false; y }
+                    calibrating -> f + (y - f) * min(1f, dt * 6f)
+                    abs(y - f) < 0.25f -> f + (y - f) * min(1f, dt * 1.5f)   // refinement of the same floor
+                    else -> f                                              // a table or step: keep the locked floor
+                }
             }
-            floorArea = bestArea
-            if (best != null) game.floorY = best.centerPose.ty()
             // Skip = guess the floor from typical phone height; a real plane still replaces it later.
-            if (skipRequested) { skipRequested = false; if (game.floorY.isNaN()) game.floorY = cam[1] - 1.35f; calibrating = false }
+            if (skipRequested) {
+                skipRequested = false
+                if (game.floorY.isNaN()) { game.floorY = cam[1] - 1.35f; floorGuessed = true }
+                calibrating = false
+            }
+            // Easy start: once a good floor is under the aim ring for a moment, start by itself (not in multiplayer,
+            // where everyone must line up first).
+            if (calibrating && mp == null && aimOk && floorArea >= FLOOR_TARGET_AREA) readyFor += dt else readyFor = 0f
+            if (readyFor >= AUTO_START_SEC) { calibrating = false; readyFor = 0f }
+            trackMotion(dt, cam, fwd)
 
             if (!calibrating) {
                 // Multiplayer: the pose where START was tapped lines this phone up with the others.
@@ -129,7 +159,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             light = (frame.lightEstimate.pixelIntensity * 2f).coerceIn(0.55f, 1.3f)
           }
             boxes.begin()
-            if (calibrating) drawPlanes(s, best)
+            if (calibrating) { drawPlanes(s, best); drawAimRing() }
             val halfTan = 1f / proj[0]
             val animDt = if (tracking && !calibrating) dt * (if (game.slowMo > 0f) Game.SLOW else 1f) else 0f   // enemies freeze while the game is paused
             for (e in game.enemies) {
@@ -155,17 +185,17 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
             val ev = game.events.removeFirst()
             when {
                 ev == "warn" && looks.ready -> {}   // played from the attacker's position by Looks
-                ev == "shot" -> sfx.play(when (game.weapon) {
+                ev == "shot" || ev == "shotgun" -> { kickVel += KICK[game.weapon] ?: 9f; if (ev == "shotgun") sfx.play(ev) else sfx.play(when (game.weapon) {
                     WeaponType.SIDEARM, WeaponType.SMG -> "pistol"
                     WeaponType.MARKSMAN, WeaponType.SNIPER -> "sniper"
                     WeaponType.LMG -> "lmg"
                     WeaponType.LAUNCHER -> "launcher"
                     else -> "rifle"
-                })
+                }) }
                 else -> sfx.play(ev)
             }
             activity.fx(ev)
-            when (ev) { "shot", "shotgun" -> activity.buzz(15); "hurt" -> activity.buzz(120); "levelup" -> activity.buzz(60) }
+            when (ev) { "shot", "shotgun" -> activity.buzz(15); "hurt" -> activity.buzz(120); "shield" -> activity.buzz(40); "shield_break" -> activity.buzz(90); "levelup" -> activity.buzz(60) }
         }
 
         looks.announce(game)
@@ -179,14 +209,17 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 level = game.level, xp = game.xp, xpNext = Progression.xpToNext(game.level), wave = game.wave,
                 message = if (game.messageTime > 0f) game.message else "",
                 hitMarker = game.hitMarker > 0f, head = game.headMarker, hurt = game.hurtFlash,
+                shield = game.shield.toInt(), shieldMax = game.maxShield.toInt(), shieldFlash = game.shieldFlash,
+                perks = game.perkChoices?.map { it.label } ?: emptyList(), primary = game.weapon != WeaponType.SIDEARM,
                 left = left, right = right, warnLeft = warnL, warnRight = warnR, hint = if (calibrating) "" else hint, down = game.downTimer >= 0f,
                 calibrating = calibrating,
                 calibStep = when {
                     mp != null && floorArea >= FLOOR_TARGET_AREA -> "Step 3 of 3\nFloor found! Stand at the same spot as the other players, face the same way, then tap START."
                     !tracking && !briefLoss -> "Step 1 of 3\nHold the phone up and move it slowly so it can see the room.\n$hint"
                     floorArea == 0f -> "Step 1 of 3\nPoint the phone at the floor, about two steps in front of you."
-                    floorArea < FLOOR_TARGET_AREA -> "Step 2 of 3\nSlowly sweep the phone left and right over the floor until the blue area is big."
-                    else -> "Step 3 of 3\nFloor found! Tap START when you're ready."
+                    floorArea < FLOOR_TARGET_AREA -> "Step 2 of 3\nKeep the ring on the floor and slowly sweep left and right until the blue area is big."
+                    !aimOk -> "Step 3 of 3\nFloor found! Point the ring at the floor, or tap START."
+                    else -> "Step 3 of 3\nFloor locked! Starting in ${(AUTO_START_SEC - readyFor + 0.99f).toInt().coerceAtLeast(1)}…"
                 },
                 calibProgress = (floorArea / FLOOR_TARGET_AREA * 100).toInt().coerceAtMost(100),
                 streak = game.earned.maxByOrNull { it.kills }?.let { "CALL ${it.label.uppercase()}" } ?: "",
@@ -254,18 +287,94 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
         GLES20.glDepthMask(true)
     }
 
+    private fun floorLike(p: Plane, cam: FloatArray) = p.trackingState == TrackingState.TRACKING &&
+        p.type == Plane.Type.HORIZONTAL_UPWARD_FACING && p.subsumedBy == null && p.centerPose.ty() < cam[1] - 0.3f
+
+    /**
+     * The floor plane. While calibrating it is the plane under the screen centre (the aim ring), so the player
+     * chooses it precisely; otherwise the locked one, followed through ARCore merging it into bigger planes.
+     */
+    private fun pickFloor(frame: Frame, cam: FloatArray): Plane? {
+        var cur = floorPlane
+        while (true) cur = cur?.subsumedBy ?: break   // ARCore merged it into a bigger plane
+        aimOk = false
+        if (calibrating) {
+            for (hit in frame.hitTest(width / 2f, height / 2f)) {
+                val p = hit.trackable as? Plane ?: continue
+                if (!floorLike(p, cam) || !p.isPoseInPolygon(hit.hitPose)) continue
+                aim[0] = hit.hitPose.tx(); aim[1] = hit.hitPose.ty(); aim[2] = hit.hitPose.tz()
+                aimOk = true; cur = p; break
+            }
+        }
+        if (cur == null || !floorLike(cur, cam)) {
+            // Nothing aimed at yet, or the floor was lost: fall back to the biggest floor-like plane.
+            cur = session?.getAllTrackables(Plane::class.java)?.filter { floorLike(it, cam) }?.maxByOrNull { it.extentX * it.extentZ }
+        }
+        floorPlane = cur
+        return cur
+    }
+
+    /** Rotating ring where the screen centre meets the floor; turns green once the floor is good enough. */
+    private fun drawAimRing() {
+        if (!aimOk) return
+        val ready = floorArea >= FLOOR_TARGET_AREA
+        val t = System.nanoTime() / 1e9f
+        val r = 0.17f + 0.015f * sin(t * 4f)
+        val (cr, cg, cb) = if (ready) Triple(0.3f, 1f, 0.45f) else Triple(1f, 1f, 1f)
+        GLES20.glDepthMask(false)
+        for (k in 0 until 4) {
+            Matrix.setIdentityM(m, 0); Matrix.translateM(m, 0, aim[0], aim[1] + 0.01f, aim[2])
+            Matrix.rotateM(m, 0, t * 40f + k * 90f, 0f, 1f, 0f); Matrix.translateM(m, 0, 0f, 0f, r)
+            Matrix.scaleM(m, 0, r * 1.1f, 0.008f, 0.02f)
+            boxes.draw(m, viewProj, cr, cg, cb, 0.9f, 1.4f)
+        }
+        Matrix.setIdentityM(m, 0); Matrix.translateM(m, 0, aim[0], aim[1] + 0.01f, aim[2]); Matrix.scaleM(m, 0, 0.035f, 0.008f, 0.035f)
+        boxes.draw(m, viewProj, cr, cg, cb, 0.9f, 1.4f)
+        GLES20.glDepthMask(true)
+    }
+
+    /** Turn rate and walking speed, which drive the gun's sway and bob. */
+    private fun trackMotion(dt: Float, cam: FloatArray, fwd: FloatArray) {
+        if (dt <= 0f) return
+        val yaw = atan2(fwd[0], -fwd[2]); val pitch = asin(fwd[1].coerceIn(-1f, 1f))
+        if (!prevYaw.isNaN()) {
+            var dy = yaw - prevYaw
+            if (dy > Math.PI) dy -= (2 * Math.PI).toFloat() else if (dy < -Math.PI) dy += (2 * Math.PI).toFloat()
+            val yawRate = Math.toDegrees((dy / dt).toDouble()).toFloat()
+            val pitchRate = Math.toDegrees(((pitch - prevPitch) / dt).toDouble()).toFloat()
+            val k = min(1f, dt * 10f)
+            swayYaw += ((yawRate * 0.03f).coerceIn(-6f, 6f) - swayYaw) * k
+            swayPitch += ((pitchRate * 0.03f).coerceIn(-5f, 5f) - swayPitch) * k
+            val dx = cam[0] - lastCam[0]; val dz = cam[2] - lastCam[2]
+            moveSpeed += ((sqrt(dx * dx + dz * dz) / dt).coerceAtMost(3f) - moveSpeed) * min(1f, dt * 5f)
+        }
+        prevYaw = yaw; prevPitch = pitch
+        bobPhase += dt * moveSpeed * 7f
+        idleT += dt
+    }
+
     /** First-person weapon, drawn in camera space on top of everything. */
     private fun drawGun(light: Float) {
         GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
         Matrix.setIdentityM(base, 0)
         val w = game.weapon
-        val reload = if (game.reloadLeft > 0f) kotlin.math.sin(Math.PI * game.reloadLeft / w.reloadSec).toFloat() else 0f
+        // Recoil is a damped spring kicked by each shot: snaps back, settles without wobbling for long.
+        val h = (frameDt / 2f).coerceAtMost(0.017f)
+        repeat(2) { kickVel += (-260f * kick - 26f * kickVel) * h; kick += kickVel * h }
+        val kk = kick.coerceIn(-0.3f, 1.2f)
+        val rp = if (game.reloadLeft > 0f) (1f - game.reloadLeft / w.reloadSec).coerceIn(0f, 1f) else 0f
+        val reload = sin(Math.PI * rp).toFloat().let { it * it * (3f - 2f * it) }   // smoothstep: eases in and out
+        val sw = (game.swapLeft / Game.SWAP_SEC).let { it * it }                       // new gun rises, easing out
+        val amp = (moveSpeed / 1.2f).coerceIn(0f, 1f)
+        val bobX = sin(bobPhase) * 0.008f * amp
+        val bobY = -abs(cos(bobPhase)) * 0.01f * amp + sin(idleT * 1.7f) * 0.0025f
         // Hold point from the camera's field of view, so the gun sits in the lower right on any phone:
         // 40 cm ahead it is 40% right of centre and halfway down.
         val holdX = 0.16f / proj[0]; val holdY = -0.2f / proj[5]
-        Matrix.translateM(base, 0, holdX, holdY - game.swapLeft * 0.4f - reload * 0.05f, -0.26f + game.recoil * 0.025f)
-        Matrix.rotateM(base, 0, 6f, 0f, 1f, 0f)                         // angle the barrel toward the crosshair
-        Matrix.rotateM(base, 0, game.recoil * 4f + reload * 35f, 1f, 0f, 0f)
+        Matrix.translateM(base, 0, holdX - swayYaw * 0.003f + bobX, holdY - swayPitch * 0.003f + bobY - sw * 0.22f - reload * 0.05f + kk * 0.01f, -0.26f + kk * 0.05f)
+        Matrix.rotateM(base, 0, 6f + swayYaw, 0f, 1f, 0f)                    // angle the barrel toward the crosshair; lags turns
+        Matrix.rotateM(base, 0, kk * 9f + reload * 35f - swayPitch - sw * 20f, 1f, 0f, 0f)
+        Matrix.rotateM(base, 0, -reload * 15f - sw * 25f + bobX * 150f, 0f, 0f, 1f)
         val modelTip = looks.drawGun(w, base, proj, light)
         if (modelTip == null) for (p in (GUNS[w] ?: GUNS.getValue(WeaponType.RIFLE))) {
             System.arraycopy(base, 0, m, 0, 16)
@@ -294,7 +403,8 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     private fun drawEnemy(e: Enemy, light: Float) {
         Matrix.setIdentityM(base, 0)
         Matrix.translateM(base, 0, e.x, game.floorY, e.z)
-        Matrix.rotateM(base, 0, Math.toDegrees(e.yaw.toDouble()).toFloat(), 0f, 1f, 0f)
+        Matrix.rotateM(base, 0, Math.toDegrees(e.drawYaw.toDouble()).toFloat(), 0f, 1f, 0f)
+        Matrix.rotateM(base, 0, e.stagger * e.stagger * 12f, 1f, 0f, 0f)
         var alpha = 1f
         if (!e.alive) {
             Matrix.rotateM(base, 0, min(e.deadFor * 200f, 90f), 1f, 0f, 0f)
@@ -342,7 +452,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
         if (!e.alive || e.hp >= e.type.hp) return
         Matrix.setIdentityM(base, 0)
         Matrix.translateM(base, 0, e.x, game.floorY, e.z)
-        Matrix.rotateM(base, 0, Math.toDegrees(e.yaw.toDouble()).toFloat(), 0f, 1f, 0f)
+        Matrix.rotateM(base, 0, Math.toDegrees(e.drawYaw.toDouble()).toFloat(), 0f, 1f, 0f)
         val frac = e.hp.toFloat() / e.type.hp
         System.arraycopy(base, 0, m, 0, 16)
         Matrix.translateM(m, 0, -0.3f + 0.3f * frac, top, 0f)
@@ -352,7 +462,13 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
 
     companion object {
         const val TRACKING_GRACE_NS = 1_000_000_000L
-        const val FLOOR_TARGET_AREA = 1.5f   // square metres of floor seen before START unlocks
+        const val FLOOR_TARGET_AREA = 1.2f   // square metres of floor seen before START unlocks
+        const val AUTO_START_SEC = 2f        // floor held under the aim ring this long starts the fight
+        /** Recoil spring impulse per shot: light for SMGs, heavy for shotguns and the launcher. */
+        private val KICK = mapOf(
+            WeaponType.SIDEARM to 10f, WeaponType.RIFLE to 7f, WeaponType.SMG to 5f, WeaponType.LMG to 6f,
+            WeaponType.SHOTGUN to 20f, WeaponType.MARKSMAN to 14f, WeaponType.SNIPER to 18f, WeaponType.LAUNCHER to 22f,
+        )
         // Gun parts in camera space: centre x,y,z, size x,y,z, grey level. Original blocky shapes, not real-world models.
         private val GUNS = mapOf(
             WeaponType.RIFLE to listOf(

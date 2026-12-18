@@ -123,7 +123,8 @@ class Looks(private val ctx: Context, private val sfx: Sfx) {
         val s = e.type.height / REF_HEIGHT
         Matrix.setIdentityM(m, 0)
         Matrix.translateM(m, 0, e.x, floorY, e.z)
-        Matrix.rotateM(m, 0, Math.toDegrees(e.yaw.toDouble()).toFloat(), 0f, 1f, 0f)
+        Matrix.rotateM(m, 0, Math.toDegrees(e.drawYaw.toDouble()).toFloat(), 0f, 1f, 0f)
+        Matrix.rotateM(m, 0, e.stagger * e.stagger * 12f, 1f, 0f, 0f)   // flinch: lean back from the hit, easing out
         Matrix.scaleM(m, 0, s, s, s)
 
         look.tint.copyInto(tint)

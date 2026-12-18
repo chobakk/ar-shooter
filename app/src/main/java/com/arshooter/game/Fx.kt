@@ -70,6 +70,8 @@ class FxView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null
     private var lastKill = 0L; private var combo = 0
     private var shake = 0f
     private var muzzle = 0f
+    private var shieldFx = 0f
+    private var shakeT = 0f
     var hurt = 0f        // 0..1, set from the HUD
     var down = false
     /** The view that shakes (the whole fight screen). */
@@ -87,6 +89,10 @@ class FxView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null
             "levelup" -> pops.add(Pop("LEVEL UP", Color.rgb(255, 210, 60), 54f, life = 2f))
             "streak" -> pops.add(Pop("STREAK READY", Color.rgb(255, 216, 74), 30f, life = 1.6f))
             "hurt" -> shake = max(shake, 0.6f)
+            "shield" -> { shieldFx = 1f; shake = max(shake, 0.25f) }
+            "shield_break" -> { shieldFx = 1f; shake = max(shake, 0.45f); pops.add(Pop("SHIELD DOWN", Color.rgb(90, 190, 255), 26f, life = 1.2f)) }
+            "shield_full" -> pops.add(Pop("SHIELD UP", Color.rgb(90, 190, 255), 18f, life = 0.8f))
+            "perk_offer" -> pops.add(Pop("BOSS DOWN", Brand.ORANGE, 44f, life = 1.8f))
             "explosion", "airstrike" -> shake = max(shake, 1f)
             "shotgun" -> { shake = max(shake, 0.25f); muzzle = 1f }
             "shot" -> muzzle = 0.7f
@@ -107,6 +113,14 @@ class FxView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null
             vp.shader = RadialGradient(w / 2, h / 2, max(w, h) * 0.75f, intArrayOf(Color.TRANSPARENT, Color.argb((220 * v.coerceAtMost(1f)).toInt(), 150, 0, 0)),
                 floatArrayOf(0.45f, 1f), Shader.TileMode.CLAMP)
             c.drawRect(0f, 0f, w, h, vp); busy = true
+        }
+
+        // Shield hit: a quick electric-blue edge glow instead of the red one.
+        if (shieldFx > 0.01f) {
+            vp.shader = RadialGradient(w / 2, h / 2, max(w, h) * 0.75f, intArrayOf(Color.TRANSPARENT, Color.argb((170 * shieldFx).toInt(), 60, 170, 255)),
+                floatArrayOf(0.55f, 1f), Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, w, h, vp)
+            shieldFx = max(0f, shieldFx - dt * 3f); busy = true
         }
 
         // Muzzle light: a warm flash from the gun side of the screen.
@@ -130,11 +144,12 @@ class FxView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null
         pops.removeAll { it.age >= it.life }
         busy = busy || pops.isNotEmpty()
 
-        // Shake: random offset that decays quickly.
+        // Shake: two mismatched sine waves that decay quickly (smooth, unlike per-frame random jumps).
         shakeTarget?.let { t ->
             if (shake > 0.01f) {
-                val a = shake * shake * 14f * d
-                t.translationX = (Random.nextFloat() * 2 - 1) * a; t.translationY = (Random.nextFloat() * 2 - 1) * a
+                val a = shake * shake * 10f * d
+                shakeT += dt
+                t.translationX = kotlin.math.sin(shakeT * 47f) * a; t.translationY = kotlin.math.sin(shakeT * 61f + 1.3f) * a
                 shake = max(0f, shake - dt * 3.5f); busy = true
             } else if (t.translationX != 0f || t.translationY != 0f) { t.translationX = 0f; t.translationY = 0f }
         }
