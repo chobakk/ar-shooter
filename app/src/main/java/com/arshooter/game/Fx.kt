@@ -72,6 +72,8 @@ class FxView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null
     private var muzzle = 0f
     var hurt = 0f        // 0..1, set from the HUD
     var down = false
+    var tags: List<Tag> = emptyList()
+    private val tagP = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
     /** The view that shakes (the whole fight screen). */
     var shakeTarget: View? = null
 
@@ -87,6 +89,7 @@ class FxView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null
             "levelup" -> pops.add(Pop("LEVEL UP", Color.rgb(255, 210, 60), 54f, life = 2f))
             "streak" -> pops.add(Pop("STREAK READY", Color.rgb(255, 216, 74), 30f, life = 1.6f))
             "hurt" -> shake = max(shake, 0.6f)
+            "join" -> pops.add(Pop("PLAYER JOINED", Color.rgb(90, 160, 255), 26f, life = 1.6f))
             "explosion", "airstrike" -> shake = max(shake, 1f)
             "shotgun" -> { shake = max(shake, 0.25f); muzzle = 1f }
             "shot" -> muzzle = 0.7f
@@ -115,6 +118,17 @@ class FxView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null
                 null, Shader.TileMode.CLAMP)
             c.drawRect(0f, 0f, w, h, vp)
             muzzle = max(0f, muzzle - dt * 14f); busy = true
+        }
+
+        // Name tags over other players, with a small health bar.
+        for (t in tags) {
+            val x = t.x * w; val y = t.y * h
+            tagP.textSize = 14f * d; tagP.color = Color.WHITE; tagP.setShadowLayer(4f * d, 0f, 0f, Color.BLACK)
+            c.drawText(t.name, x, y, tagP)
+            val bw = 44f * d; val by = y + 5f * d
+            tagP.clearShadowLayer(); tagP.color = Color.argb(140, 0, 0, 0); c.drawRect(x - bw / 2, by, x + bw / 2, by + 4f * d, tagP)
+            tagP.color = if (t.hp > 50) Color.rgb(90, 160, 255) else if (t.hp > 0) Brand.ORANGE else Color.GRAY
+            c.drawRect(x - bw / 2, by, x - bw / 2 + bw * t.hp.coerceIn(0, 100) / 100f, by + 4f * d, tagP)
         }
 
         // Callouts rise and fade under the crosshair (newest lowest).

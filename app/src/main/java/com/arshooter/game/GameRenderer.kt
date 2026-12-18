@@ -23,7 +23,11 @@ data class Hud(
     val calibrating: Boolean, val calibStep: String, val calibProgress: Int, val floorReady: Boolean,
     val streak: String, val infection: Int, val radar: FloatArray, val radarRange: Float,
     val finished: Boolean, val result: String,
+    val tags: List<Tag> = emptyList(),
 )
+
+/** A name tag over another player: screen position as 0..1 fractions. */
+class Tag(val x: Float, val y: Float, val name: String, val hp: Int)
 
 class GameRenderer(private val activity: MainActivity, private val game: Game, private val sfx: Sfx) : GLSurfaceView.Renderer {
     @Volatile var session: Session? = null
@@ -192,7 +196,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 streak = game.earned.maxByOrNull { it.kills }?.let { "CALL ${it.label.uppercase()}" } ?: "",
                 infection = if (game.mode == Mode.ZOMBIES) game.infection.toInt() else -1,
                 radar = radarDots(), radarRange = if (game.radarLeft > 0f) 30f else game.perks.radarRange,
-                finished = game.finished, result = game.result,
+                finished = game.finished, result = game.result, tags = tags(),
                 floorReady = floorArea >= FLOOR_TARGET_AREA,
             ))
         }
@@ -212,6 +216,18 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     }
 
     /** Other players in a multiplayer game, as simple blue figures. */
+    private val tagV = FloatArray(4); private val tagS = FloatArray(4)
+    private fun tags(): List<Tag> {
+        if (game.floorY.isNaN() || !hasView) return emptyList()
+        return game.remotes.values.mapNotNull { r ->
+            tagV[0] = r.x; tagV[1] = maxOf(r.y, game.floorY + 0.8f) + 0.35f; tagV[2] = r.z; tagV[3] = 1f
+            Matrix.multiplyMV(tagS, 0, viewProj, 0, tagV, 0)
+            if (tagS[3] <= 0.1f) return@mapNotNull null
+            val x = (tagS[0] / tagS[3] + 1f) / 2f; val y = (1f - tagS[1] / tagS[3]) / 2f
+            if (x !in -0.1f..1.1f || y !in -0.1f..1.1f) null else Tag(x, y, r.name.ifEmpty { "Player ${r.id}" }, r.hp.toInt())
+        }
+    }
+
     private fun drawPlayers(light: Float) {
         if (game.floorY.isNaN()) return
         for (r in game.remotes.values) {

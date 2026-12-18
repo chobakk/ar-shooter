@@ -103,3 +103,20 @@ object Daily {
         return pool.shuffled(rng).take(3)
     }
 }
+
+/**
+ * Privacy for online presence: other players only ever get a position snapped to a ~165 m grid,
+ * and phones look each other up by ~1 km buckets (the 3x3 around you).
+ */
+object Presence {
+    const val BUCKET_DEG = 0.01
+    const val STALE_MS = 120_000L
+    fun blur(v: Double) = (floor(v / WorldGen.CELL_DEG) + 0.5) * WorldGen.CELL_DEG
+    fun bucket(lat: Double, lon: Double) = "${floor(lat / BUCKET_DEG).toLong()}_${floor(lon / BUCKET_DEG).toLong()}"
+    fun bucketsAround(lat: Double, lon: Double): List<String> {
+        val a = floor(lat / BUCKET_DEG).toLong(); val b = floor(lon / BUCKET_DEG).toLong()
+        return (a - 1..a + 1).flatMap { x -> (b - 1..b + 1).map { y -> "${x}_$y" } }
+    }
+    /** Nicknames: letters, digits, space, _ and -, at most 16; anything else is dropped. */
+    fun cleanName(s: String) = s.filter { it.isLetterOrDigit() || it == ' ' || it == '_' || it == '-' }.trim().take(16)
+}

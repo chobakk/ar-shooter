@@ -56,4 +56,15 @@ class MetaTest {
         g.enemies.clear(); repeat(20) { g.update(0.5f, cam, fwd, false, 0) }
         assertTrue(g.finished)
     }
+
+    @Test fun presenceBlursAndBuckets() {
+        val lat = 51.50123; val lon = -0.12456
+        val bl = Presence.blur(lat)
+        assertTrue(kotlin.math.abs(bl - lat) <= WorldGen.CELL_DEG / 2 + 1e-9)          // never more than half a cell off
+        assertEquals(bl, Presence.blur(lat + 0.0001), 1e-12)                            // small moves don't leak
+        val around = Presence.bucketsAround(lat, lon)
+        assertEquals(9, around.size); assertTrue(Presence.bucket(lat, lon) in around)
+        assertTrue(Presence.bucket(lat + 0.009, lon) in around)                          // a neighbour ~1 km north is found
+        assertEquals("Ali_7 xscript", Presence.cleanName("  Ali_7 x<script>/.#\$[]  "))
+    }
 }

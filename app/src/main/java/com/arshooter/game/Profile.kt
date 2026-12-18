@@ -44,6 +44,15 @@ class Profile(ctx: Context) : SaveStore {
     fun zoneOpen(z: Zone) = System.currentTimeMillis() > p.getLong("z_${z.id}", 0)
     fun clearZone(id: String) { p.edit().putLong("z_$id", System.currentTimeMillis() + 30 * 60_000L).apply() }
 
+    // ---- online: a random player id, a nickname, and whether to show this phone to nearby players
+    val playerId: String get() = p.getString("pid", null) ?: Online.newId().also { p.edit().putString("pid", it).apply() }
+    var nickname: String
+        get() = p.getString("nick", "") ?: ""
+        set(v) { p.edit().putString("nick", Presence.cleanName(v)).apply() }
+    var sharing: Boolean
+        get() = p.getBoolean("share", false)
+        set(v) { p.edit().putBoolean("share", v).apply() }
+
     var awareOk: Boolean
         get() = p.getBoolean("aware_ok", false)
         set(v) { p.edit().putBoolean("aware_ok", v).apply() }

@@ -26,7 +26,9 @@ object Net {
     @Volatile var myId = 0                       // host is 0; clients get 1, 2, 3 from the host
     @Volatile var pvp = false
     val incoming = ConcurrentLinkedQueue<Pair<Int, String>>()   // (from id, line); "X" = that peer left
-    private val peers = ConcurrentHashMap<Int, PrintWriter>()
+    private val peers = ConcurrentHashMap<Int, (String) -> Unit>()   // id -> how to send that peer a line
+    private var relay: Relay? = null
+    private val relayIds = ConcurrentHashMap<String, Int>()          // online: player key -> peer id
     private val nextId = AtomicInteger(1)
     private var server: ServerSocket? = null
     private var socket: Socket? = null
@@ -44,7 +46,7 @@ object Net {
                 s.tcpNoDelay = true
                 val id = nextId.getAndIncrement()
                 val out = PrintWriter(s.getOutputStream(), true)
-                peers[id] = out
+                peers[id] = { out.println(it) }
                 out.println("I $id ${if (pvp) 1 else 0}")
                 reader(s, id)
             }
@@ -56,8 +58,42 @@ object Net {
         close()
         val s = Socket().apply { connect(InetSocketAddress(address, PORT), 5000); tcpNoDelay = true }
         socket = s; role = Role.CLIENT
-        peers[0] = PrintWriter(s.getOutputStream(), true)
+        val out = PrintWriter(s.getOutputStream(), true)
+        peers[0] = { out.println(it) }
         reader(s, 0)
+    }
+
+    /** Host over the internet: messages go through the online service's room instead of a socket. */
+    fun hostOnline(room: String) {
+        close()
+        role = Role.HOST; myId = 0
+        relay = Relay(room, HOST_KEY) { from, line ->
+            if (line == "J") {
+                if (relayIds.containsKey(from) || peers.size >= 3) return@Relay
+                val id = nextId.getAndIncrement(); relayIds[from] = id
+                peers[id] = { relay?.post(from, it) }
+                relay?.post(from, "I $id ${if (pvp) 1 else 0}")
+            } else {
+                val id = relayIds[from] ?: return@Relay
+                if (line == "Q") { relayIds.remove(from); peers.remove(id); incoming.add(id to "X") } else incoming.add(id to line)
+            }
+        }
+    }
+
+    /** Join an online room as myKey (this phone's player id). */
+    fun joinOnline(room: String, myKey: String) {
+        close()
+        role = Role.CLIENT
+        relay = Relay(room, myKey) { from, line ->
+            if (from != HOST_KEY) return@Relay
+            when {
+                line.startsWith("I ") -> { val p = line.split(' '); myId = p[1].toInt(); pvp = p.getOrNull(2) == "1" }
+                line == "Q" -> { peers.remove(0); incoming.add(0 to "X") }
+                else -> incoming.add(0 to line)
+            }
+        }
+        peers[0] = { relay?.post(HOST_KEY, it) }
+        relay?.post(HOST_KEY, "J")
     }
 
     private fun reader(s: Socket, id: Int) = thread(isDaemon = true, name = "net-read-$id") {
@@ -75,13 +111,19 @@ object Net {
         runCatching { s.close() }
     }
 
-    fun send(id: Int, line: String) { peers[id]?.let { runCatching { it.println(line) } } }
-    fun broadcast(line: String) { for (p in peers.values) runCatching { p.println(line) } }
+    fun send(id: Int, line: String) { peers[id]?.let { runCatching { it(line) } } }
+    fun broadcast(line: String) { for (p in peers.values) runCatching { p(line) } }
+
+    val online get() = relay != null
 
     fun close() {
+        relay?.let { r -> if (role == Role.HOST) r.closeRoom() else r.post(HOST_KEY, "Q"); r.stop() }
+        relay = null; relayIds.clear()
         runCatching { server?.close() }; runCatching { socket?.close() }
         server = null; socket = null; peers.clear(); incoming.clear(); role = Role.NONE; myId = 0; nextId.set(1)
     }
+
+    const val HOST_KEY = "host"
 }
 
 /**
@@ -117,6 +159,7 @@ class MpLink(private val game: Game, private val name: String) {
             runCatching { if (Net.role == Net.Role.HOST) hostMsg(a, from, line, floor) else clientMsg(a, line, floor) }
         }
         sendTimer -= dt
+        if (Net.role == Net.Role.CLIENT) game.pvp = Net.pvp   // the host's setting arrives after we join
         if (Net.role == Net.Role.HOST) {
             for ((id, d) in game.outDamage) Net.send(id, "D $d")
             for ((id, head, xp) in game.outHits) Net.send(id, "H ${if (head) 1 else 0} $xp")
@@ -136,13 +179,16 @@ class MpLink(private val game: Game, private val name: String) {
         }
     }
 
+    // Names travel inside comma/semicolon lists, so keep only safe characters.
+    private fun tagName(s: String) = s.replace('_', ' ').filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.take(16)
+
     private fun hostMsg(a: Align, from: Int, line: String, floor: Float) {
         val p = line.split(' ')
         when (p[0]) {
             "P" -> {
-                val r = game.remotes.getOrPut(from) { RemotePlayer(from) }
+                val r = game.remotes.getOrPut(from) { RemotePlayer(from).also { game.events.add("join") } }
                 val (x, z) = a.toLocal(p[1].toFloat(), p[3].toFloat())
-                r.x = x; r.y = floor + p[2].toFloat(); r.z = z; r.hp = p[4].toFloat(); r.name = p.getOrElse(5) { "P$from" }
+                r.x = x; r.y = floor + p[2].toFloat(); r.z = z; r.hp = p[4].toFloat(); r.name = p.getOrElse(5) { "P$from" }.replace('_', ' ')
             }
             "S" -> {
                 val (ox, oz) = a.toLocal(p[1].toFloat(), p[3].toFloat()); val (dx, dz) = a.dirToLocal(p[4].toFloat(), p[6].toFloat())
@@ -159,8 +205,8 @@ class MpLink(private val game: Game, private val name: String) {
         }
         Net.broadcast("E $e")
         val (hx, hz) = a.toShared(cam[0], cam[2])
-        val players = listOf("0,${f(hx)},${f(cam[1] - floor)},${f(hz)},${game.hp.toInt()}") +
-            game.remotes.values.map { r -> val (x, z) = a.toShared(r.x, r.z); "${r.id},${f(x)},${f(r.y - floor)},${f(z)},${r.hp.toInt()}" }
+        val players = listOf("0,${f(hx)},${f(cam[1] - floor)},${f(hz)},${game.hp.toInt()},${tagName(name)}") +
+            game.remotes.values.map { r -> val (x, z) = a.toShared(r.x, r.z); "${r.id},${f(x)},${f(r.y - floor)},${f(z)},${r.hp.toInt()},${tagName(r.name)}" }
         Net.broadcast("L ${players.joinToString(";")}")
         Net.broadcast("W ${game.wave}")
         if (game.messageTime > 2.4f) Net.broadcast("M ${game.message}")
@@ -190,9 +236,10 @@ class MpLink(private val game: Game, private val name: String) {
                     val q = item.split(','); val id = q[0].toInt()
                     if (id == Net.myId) continue
                     seen.add(id)
-                    val r = game.remotes.getOrPut(id) { RemotePlayer(id) }
+                    val r = game.remotes.getOrPut(id) { RemotePlayer(id).also { game.events.add("join") } }
                     val (x, z) = a.toLocal(q[1].toFloat(), q[3].toFloat())
                     r.x = x; r.y = floor + q[2].toFloat(); r.z = z; r.hp = q[4].toFloat()
+                    q.getOrNull(5)?.let { r.name = it }
                 }
                 game.remotes.keys.retainAll(seen)
             }

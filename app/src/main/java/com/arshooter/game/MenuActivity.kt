@@ -198,7 +198,16 @@ class MapActivity : Activity(), LocationListener {
     private lateinit var radar: RadarMapView
     private lateinit var info: TextView
     private lateinit var action: TextView
+    private lateinit var shareBtn: TextView
+    private lateinit var playersBox: LinearLayout
     private var here: Location? = null
+    private var players: List<Online.Player> = emptyList()
+    private var bucket: String? = null
+    private var waiting: AlertDialog? = null
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+    private val onlineTick = object : Runnable {
+        override fun run() { onlineStep(); ui.postDelayed(this, 15_000) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -210,7 +219,11 @@ class MapActivity : Activity(), LocationListener {
         col.addView(label("World map", 26f, true))
         col.addView(radar, LinearLayout.LayoutParams(-1, 0, 1f))
         col.addView(info); col.addView(action)
+        shareBtn = button("") { toggleSharing() }
+        playersBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(shareBtn); col.addView(playersBox)
         col.addView(button("Back") { finish() })
+        showShare()
         setContentView(col)
     }
 
@@ -226,9 +239,119 @@ class MapActivity : Activity(), LocationListener {
             lm.getLastKnownLocation(prov)?.let { if (here == null) onLocationChanged(it) }
         }
         refresh()
+        if (Net.role != Net.Role.NONE && waiting == null) Net.close()   // back from an online fight
+        ui.removeCallbacks(onlineTick); ui.postDelayed(onlineTick, 1500)
     }
 
-    override fun onPause() { super.onPause(); getSystemService(LocationManager::class.java).removeUpdates(this) }
+    override fun onPause() {
+        super.onPause(); getSystemService(LocationManager::class.java).removeUpdates(this)
+        ui.removeCallbacks(onlineTick)
+        // Only visible while the map is open.
+        val b = bucket; if (b != null && waiting == null) { bucket = null; val id = profile.playerId; kotlin.concurrent.thread { Online.unpublish(id, b) } }
+    }
+
+    // ---- real players nearby (online)
+
+    private fun showShare() {
+        shareBtn.text = when {
+            !Online.ready -> "Online players: coming soon"
+            profile.sharing -> "Sharing with nearby players: ON (${profile.nickname})"
+            else -> "Find real players nearby: OFF"
+        }
+        shareBtn.setTextColor(if (profile.sharing && Online.ready) Brand.ORANGE else Color.WHITE)
+    }
+
+    private fun toggleSharing() {
+        if (!Online.ready) { Toast.makeText(this, "Online play is being set up. It will arrive in an update.", Toast.LENGTH_LONG).show(); return }
+        if (profile.sharing) {
+            profile.sharing = false; players = emptyList(); playersBox.removeAllViews(); radar.players = emptyList(); radar.invalidate()
+            val b = bucket; bucket = null; val id = profile.playerId
+            if (b != null) kotlin.concurrent.thread { Online.unpublish(id, b) }
+            showShare(); return
+        }
+        val name = android.widget.EditText(this).apply { setText(profile.nickname); hint = "Nickname"; setSingleLine() }
+        AlertDialog.Builder(this).setTitle("Find real players nearby")
+            .setMessage("Other players will see your nickname, your level and a rough spot rounded to about 150 m, never your exact location. " +
+                "You're only visible while this map is open, and you disappear within 2 minutes of leaving it. You can turn this off any time.")
+            .setView(name)
+            .setPositiveButton("Turn on") { _, _ ->
+                val n = Presence.cleanName(name.text.toString())
+                if (n.isEmpty()) { Toast.makeText(this, "Pick a nickname first", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                profile.nickname = n; profile.sharing = true; showShare(); onlineStep()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    /** Every 15 s while the map is open: show myself, fetch nearby players, check invites. */
+    private fun onlineStep() {
+        val loc = here ?: return
+        if (!Online.ready || !profile.sharing || waiting != null) return
+        val id = profile.playerId; val name = profile.nickname; val level = profile.level; val old = bucket
+        kotlin.concurrent.thread(isDaemon = true) {
+            val b = runCatching { Online.publish(id, name, level, loc.latitude, loc.longitude, old) }.getOrNull()
+            val list = runCatching { Online.nearby(id, loc.latitude, loc.longitude) }.getOrDefault(emptyList())
+            val inv = runCatching { Online.takeInvites(id) }.getOrDefault(emptyList())
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                if (b != null) bucket = b
+                players = list; radar.players = list; radar.invalidate(); showPlayers(b == null)
+                inv.firstOrNull()?.let { askJoin(it) }
+            }
+        }
+    }
+
+    private fun showPlayers(offline: Boolean) {
+        val loc = here ?: return
+        playersBox.removeAllViews()
+        if (offline) { playersBox.addView(label("Can't reach the online service. Check your internet.", 14f).apply { setTextColor(Brand.MUTED) }); return }
+        if (players.isEmpty()) { playersBox.addView(label("No one else nearby right now. Players within about 1 km show up here.", 14f).apply { setTextColor(Brand.MUTED) }); return }
+        for (pl in players.take(6)) {
+            val d = WorldGen.distanceM(loc.latitude, loc.longitude, pl.lat, pl.lon).toInt()
+            playersBox.addView(button("Invite ${pl.name}  ·  level ${pl.level}  ·  about $d m") { invite(pl) })
+        }
+    }
+
+    private fun invite(pl: Online.Player) {
+        val loc = here ?: return
+        val modes = arrayOf(Mode.WAVES, Mode.ZOMBIES)
+        AlertDialog.Builder(this).setTitle("Invite ${pl.name}")
+            .setItems(arrayOf("Wave survival", "Zombie infection", "Zone clash (you can shoot each other)")) { _, which ->
+                val mode = modes[if (which == 1) 1 else 0]
+                val room = Online.newId()
+                Net.pvp = which == 2
+                Net.hostOnline(room)
+                val id = profile.playerId; val name = profile.nickname; val level = profile.level
+                kotlin.concurrent.thread { runCatching { Online.invite(pl.id, id, name, level, room, mode, loc.latitude, loc.longitude) } }
+                val count = label("", 16f).apply { setTextColor(Color.BLACK) }
+                waiting = AlertDialog.Builder(this).setTitle("Waiting for ${pl.name}")
+                    .setMessage("Walk to each other. When you're together, stand at the same spot facing the same way, and both calibrate and tap START there so your games line up.")
+                    .setView(count).setCancelable(false)
+                    .setPositiveButton("Start the game") { _, _ -> waiting = null; startActivity(Intent(this, MainActivity::class.java).putExtra("mode", mode.name)) }
+                    .setNegativeButton("Cancel") { _, _ -> waiting = null; Net.close() }
+                    .show()
+                val tick = object : Runnable {
+                    override fun run() {
+                        if (waiting == null) return
+                        count.text = if (Net.peerCount > 0) "  ${pl.name} joined! Players: ${Net.peerCount + 1}" else "  Invite sent. Waiting for an answer..."
+                        ui.postDelayed(this, 1000)
+                    }
+                }
+                tick.run()
+            }.show()
+    }
+
+    private fun askJoin(inv: Online.Invite) {
+        val loc = here
+        val d = if (loc != null) " about ${WorldGen.distanceM(loc.latitude, loc.longitude, inv.lat, inv.lon).toInt()} m away" else ""
+        runCatching { android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 80).startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 300) }
+        AlertDialog.Builder(this).setTitle("${inv.name} wants to play")
+            .setMessage("${inv.name} (level ${inv.level},$d) invites you to ${inv.mode.label}. Walk to each other, then stand at the same spot facing the same way and both tap START there.")
+            .setPositiveButton("Join") { _, _ ->
+                Net.joinOnline(inv.room, profile.playerId)
+                startActivity(Intent(this, MainActivity::class.java).putExtra("mode", inv.mode.name))
+            }
+            .setNegativeButton("No thanks", null).show()
+    }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -286,6 +409,7 @@ class MapActivity : Activity(), LocationListener {
 class RadarMapView(ctx: Context) : View(ctx) {
     private var lat = 0.0; private var lon = 0.0
     private var zones: List<Zone> = emptyList()
+    var players: List<Online.Player> = emptyList()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     fun update(lat: Double, lon: Double, zones: List<Zone>) { this.lat = lat; this.lon = lon; this.zones = zones; invalidate() }
@@ -309,8 +433,17 @@ class RadarMapView(ctx: Context) : View(ctx) {
             paint.alpha = 60; c.drawCircle(x, y, (z.radiusM * scale).toFloat().coerceAtLeast(10f), paint)
             paint.alpha = 255; c.drawCircle(x, y, 9f, paint)
         }
+        paint.textSize = 26f
+        for (p in players) {
+            val d = WorldGen.distanceM(lat, lon, p.lat, p.lon).toFloat().coerceAtMost(500f)
+            val b = Math.toRadians(WorldGen.bearingDeg(lat, lon, p.lat, p.lon))
+            val x = cx + (sin(b) * d * scale).toFloat(); val y = cy - (cos(b) * d * scale).toFloat()
+            paint.color = Color.rgb(90, 160, 255); paint.alpha = 70; c.drawCircle(x, y, 26f, paint)
+            paint.alpha = 255; c.drawCircle(x, y, 10f, paint)
+            paint.color = Color.WHITE; c.drawText("${p.name} ${p.level}", x + 14f, y - 12f, paint)
+        }
         paint.color = Color.rgb(80, 200, 255); c.drawCircle(cx, cy, 12f, paint)
         paint.color = Color.WHITE; paint.textSize = 26f
-        c.drawText("orange: enemy zone   purple: elite   yellow: loot", 16f, height - 12f, paint)
+        c.drawText("orange: enemy   purple: elite   yellow: loot   blue: players", 16f, height - 12f, paint)
     }
 }

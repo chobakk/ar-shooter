@@ -77,7 +77,7 @@ class MainActivity : Activity() {
         renderer = GameRenderer(this, game, sfx)
         if (Net.role != Net.Role.NONE) {
             game.isClient = Net.role == Net.Role.CLIENT; game.pvp = Net.pvp
-            renderer.mp = MpLink(game, android.os.Build.MODEL.replace(' ', '_'))
+            renderer.mp = MpLink(game, profile.nickname.ifEmpty { android.os.Build.MODEL }.replace(' ', '_'))
         }
 
         glView = findViewById(R.id.glView)
@@ -221,7 +221,9 @@ class MainActivity : Activity() {
         rightArrow.visibility = if (h.right) View.VISIBLE else View.INVISIBLE
         leftArrow.setTextColor(if (h.warnLeft) Color.RED else Color.WHITE)
         rightArrow.setTextColor(if (h.warnRight) Color.RED else Color.WHITE)
-        if (fxView.hurt != h.hurt || fxView.down != h.down) { fxView.hurt = h.hurt; fxView.down = h.down; fxView.invalidate() }
+        if (fxView.hurt != h.hurt || fxView.down != h.down || h.tags.isNotEmpty() || fxView.tags.isNotEmpty()) {
+            fxView.hurt = h.hurt; fxView.down = h.down; fxView.tags = h.tags; fxView.invalidate()
+        }
         crosshair.setState(h.hitMarker, h.head)
         streakBtn.visibility = if (h.streak.isNotEmpty() && !h.calibrating) View.VISIBLE else View.GONE
         streakBtn.text = h.streak
