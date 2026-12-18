@@ -34,7 +34,7 @@ class Sfx(ctx: Context) {
     init {
         val files = ctx.assets.list("sfx").orEmpty().filter { it.endsWith(".ogg") }.sorted()
         for (f in files) {
-            val id = ctx.assets.openFd("sfx/$f").use { pool.load(it, 1) }
+            val id = runCatching { pool.load(ctx.assets.openFd("sfx/$f"), 1) }.getOrNull() ?: continue   // a missing sound must not stop the game
             ids.getOrPut(f.substringBeforeLast('_')) { mutableListOf() }.add(id)
         }
         val amb = ids["ambience"]?.firstOrNull()

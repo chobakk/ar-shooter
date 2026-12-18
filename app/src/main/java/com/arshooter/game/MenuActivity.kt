@@ -50,10 +50,12 @@ class MenuActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         profile = Profile(this)
         root = column()
         setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(20, 23, 15)); addView(root) })
         Updater.check(this)
+        CrashLog.showIfAny(this)
         if (!profile.awareOk) {
             AlertDialog.Builder(this)
                 .setTitle("Stay aware of your surroundings")
