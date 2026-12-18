@@ -33,6 +33,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
     private val bg = BackgroundRenderer()
     private val boxes = BoxRenderer()
     private val looks = Looks(activity, sfx)
+    private val particles = Particles()
     private var width = 1; private var height = 1
     private var geometryDirty = true
     private var lastRotation = -1
@@ -143,6 +144,8 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 }
             }
             looks.prune(game.enemies)
+            while (game.bursts.isNotEmpty()) game.bursts.removeFirst().let { particles.burst(it[0], it[1], it[2], it[3].toInt()) }
+            particles.draw(animDt, boxes, viewProj, game.floorY)
             drawStreakProps(light)
             drawPlayers(light)
             if (game.downTimer < 0f && !calibrating) drawGun(light)
@@ -161,6 +164,7 @@ class GameRenderer(private val activity: MainActivity, private val game: Game, p
                 })
                 else -> sfx.play(ev)
             }
+            activity.fx(ev)
             when (ev) { "shot", "shotgun" -> activity.buzz(15); "hurt" -> activity.buzz(120); "levelup" -> activity.buzz(60) }
         }
 
