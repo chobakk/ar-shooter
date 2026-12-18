@@ -21,10 +21,11 @@ rebuild every file in `app/src/main/assets/` from the packs below.
 | Files | What | Author / pack | License | Source |
 |---|---|---|---|---|
 | `rifle_*` (AR-15), `pistol_*` (Walther PPQ), `shotgun_*` (Benelli Nova), `lmg_*` (AK-47), `sniper_1` (Savage 10) | Real recorded gunshots, trimmed | **The Free Firearm Sound Library** | CC0 | [OpenGameArt](https://opengameart.org/content/the-free-firearm-sound-library), copy in [fps-asset-kit](https://github.com/petroulacl/fps-asset-kit) |
-| `hit_*`, `head_*`, `kill_*`, `hurt_*`, `step_*` | Punches, bone cracks, falls, footsteps | Kenney, **Impact Sounds** | CC0 (License.txt in the pack) | [kenney.nl](https://kenney.nl/assets/impact-sounds) |
-| `reload_1`, `empty_1`, `warn_*` | Magazine click and latch, blade draw (enemy attack wind-up) | Kenney, **RPG Audio** | CC0 | [kenney.nl](https://kenney.nl/assets/rpg-audio), [OpenGameArt](https://opengameart.org/content/50-rpg-sound-effects) |
-| `spawn_*`, `drone_1`, `airstrike_*`, `launcher_*` | Ground rumble, drone laser, explosions, rocket whoosh | Kenney, **Sci-fi Sounds** | CC0 | [kenney.nl](https://kenney.nl/assets/sci-fi-sounds) |
-| `wave_1`, `levelup_1`, `streak_1`, `down_1`, `cleared_1` | Announcer: "Go go go", "Level up", "Power up", "Medic", "Target destroyed" | Kenney, **Voiceover Pack** | CC0 | [kenney.nl](https://kenney.nl/assets/voiceover-pack) |
+| `hit_*`, `head_*`, `kill_*`, `hurt_*`, `step_*`, `shield_*`, `shield_break_*`, `click_1` | Punches, bone cracks, falls, footsteps | Kenney, **Impact Sounds** | CC0 (License.txt in the pack) | [kenney.nl](https://kenney.nl/assets/impact-sounds) |
+| `reload_1`, `empty_1`, `warn_*`, `swap_*` | Magazine click and latch, blade draw (enemy attack wind-up) | Kenney, **RPG Audio** | CC0 | [kenney.nl](https://kenney.nl/assets/rpg-audio), [OpenGameArt](https://opengameart.org/content/50-rpg-sound-effects) |
+| `spawn_*`, `drone_1`, `airstrike_*`, `launcher_*`, `shield_full_1` | Ground rumble, drone laser, explosions, rocket whoosh | Kenney, **Sci-fi Sounds** | CC0 | [kenney.nl](https://kenney.nl/assets/sci-fi-sounds) |
+| `wave_1`, `levelup_1`, `streak_1`, `down_1`, `cleared_1`, `perk_offer_1` | Announcer: "Go go go", "Level up", "Power up", "Medic", "Target destroyed", "Objective achieved" | Kenney, **Voiceover Pack** | CC0 | [kenney.nl](https://kenney.nl/assets/voiceover-pack) |
+| `perk_1` | Perk chosen sting | Kenney, **Music Jingles** (Steel) | CC0 (license.txt in the pack) | [kenney.nl](https://kenney.nl/assets/music-jingles) |
 | `ambience_1` | Low wind loop | Made for this game in `tools/make_sounds.py` | Ours | |
 
 Thanks to Kay Lousberg, Quaternius, Kenney and the Free Firearm Sound Library for giving their work away.
