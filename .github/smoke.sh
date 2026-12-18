@@ -8,7 +8,7 @@ adb logcat -c
 # Tap the first on-screen element whose text matches $1 (case-insensitive).
 tap() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
-  b=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -i "text=\"[^\"]*$1" | head -1 | grep -o 'bounds="[^"]*"' | grep -o '[0-9]\+')
+  b=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -i "text=\"[^\"]*\($1\)" | head -1 | grep -o 'bounds="[^"]*"' | grep -o '[0-9]\+')
   [ -z "$b" ] && { echo "NO ELEMENT: $1"; return 1; }
   set -- $b; adb shell input tap $(( ($1+$3)/2 )) $(( ($2+$4)/2 ))
 }
@@ -20,6 +20,7 @@ state() {
 for mode in "Wave survival" "Zombie infection"; do
   adb shell am force-stop com.arshooter.game
   adb shell am start -n com.arshooter.game/.MenuActivity; sleep 8
+  tap "Later"; sleep 2   # the updater offers the newest release over this debug build
   tap "I understand"; sleep 2
   tap "Close"; sleep 1
   tap "$mode"; sleep 4
